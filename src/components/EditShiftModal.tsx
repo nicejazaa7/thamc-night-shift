@@ -10,9 +10,14 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import type { MasterProfile, ScheduleDayRow } from '../types/schedule';
+import type {
+  MasterProfile,
+  ScheduleDayRow,
+  ShiftChangeRequest,
+} from '../types/schedule';
 import {
   extractMedicalLicenseDigits,
+  formatBangkokTimestamp,
   formatThaiDate,
   isValidMedicalLicense,
 } from '../utils/scheduleEngine';
@@ -21,9 +26,11 @@ interface EditShiftModalProps {
   row: ScheduleDayRow | null;
   isMaster: boolean;
   masterProfile: MasterProfile | null;
+  pendingRequests: ShiftChangeRequest[];
   regularDoctors: string[];
   partTimeDoctors: string[];
   onClose: () => void;
+  onOpenPendingTab: () => void;
   onSave: (payload: {
     newDoctor: string;
     editorName: string;
@@ -148,20 +155,24 @@ export function EditShiftModal({
   row,
   isMaster,
   masterProfile,
+  pendingRequests,
   regularDoctors,
   partTimeDoctors,
   onClose,
+  onOpenPendingTab,
   onSave,
 }: EditShiftModalProps) {
   const [newDoctor, setNewDoctor] = useState('');
   const [editorName, setEditorName] = useState('');
   const [medicalLicense, setMedicalLicense] = useState('');
   const [note, setNote] = useState('');
+  const [acknowledgedConflict, setAcknowledgedConflict] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const openedDoctorRef = useRef<string | null>(null);
   const rowDateKey = row?.dateKey ?? null;
+  const pendingCount = pendingRequests.length;
 
   // Reset form only when opening a different date (not on live Firestore updates to the same row)
   useEffect(() => {
@@ -173,6 +184,7 @@ export function EditShiftModal({
         isMaster && masterProfile?.medicalLicense ? masterProfile.medicalLicense : ''
       );
       setNote('');
+      setAcknowledgedConflict(false);
       setError(null);
       setSaving(false);
     } else {
@@ -180,6 +192,11 @@ export function EditShiftModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowDateKey, isMaster]);
+
+  // If a new pending request arrives while modal is open, require fresh acknowledgement
+  useEffect(() => {
+    setAcknowledgedConflict(false);
+  }, [pendingCount]);
 
   // Prevent background scroll + support Escape key dismissal
   useEffect(() => {
@@ -204,6 +221,7 @@ export function EditShiftModal({
   const trimmedDoctor = newDoctor.trim();
   const isUnchanged = trimmedDoctor === row.currentDoctor;
   const licenseValid = isValidMedicalLicense(medicalLicense);
+  const hasPendingConflict = pendingRequests.length > 0;
   const liveDoctorChanged =
     openedDoctorRef.current !== null &&
     openedDoctorRef.current !== row.currentDoctor;
@@ -230,6 +248,10 @@ export function EditShiftModal({
     }
     if (!licenseValid) {
       setError('กรุณาระบุเลขที่ใบประกอบวิชาชีพเวชกรรมเป็นตัวเลข 5 หลัก');
+      return;
+    }
+    if (!isMaster && hasPendingConflict && !acknowledgedConflict) {
+      setError('กรุณาติ๊กยืนยันรับทราบว่าวันนี้มีคำขอที่รออนุมัติอยู่แล้วก่อนส่งคำขอ');
       return;
     }
 
@@ -259,6 +281,8 @@ export function EditShiftModal({
     ? 'กรุณาระบุชื่อผู้ทำรายการด้านล่าง'
     : !licenseValid
     ? `กรุณากรอกเลขที่ใบประกอบวิชาชีพให้ครบ 5 หลัก (${medicalLicense.length}/5)`
+    : !isMaster && hasPendingConflict && !acknowledgedConflict
+    ? 'กรุณาติ๊กยืนยันรับทราบคำขอที่รออนุมัติอยู่ด้านบนก่อนส่งคำขอ'
     : null;
 
   return (
@@ -324,6 +348,65 @@ export function EditShiftModal({
               <span>
                 คำขอจะแสดงสถานะ <strong>รออนุมัติ</strong> บนตาราง และจะมีผลเมื่อ Master กดยืนยัน
               </span>
+            </div>
+          )}
+
+          {/* Existing Pending Request Conflict Warning */}
+          {hasPendingConflict && (
+            <div className="space-y-2.5 rounded-xl bg-amber-50 p-3.5 text-xs text-amber-950 ring-1 ring-amber-300">
+              <div className="flex items-start gap-2 font-semibold text-amber-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  วันนี้มีคำขอเปลี่ยนเวรรออนุมัติอยู่แล้ว ({pendingRequests.length} รายการ)
+                </span>
+              </div>
+
+              <ul className="space-y-1.5 pl-6">
+                {pendingRequests.map((req) => (
+                  <li
+                    key={req.id}
+                    className="rounded-lg bg-white/85 px-2.5 py-2 text-slate-800 ring-1 ring-amber-200/80"
+                  >
+                    <div className="font-semibold text-slate-900">
+                      {req.previousDoctor} → {req.requestedDoctor}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-600">
+                      แจ้งโดย {req.editorName} (ว.{req.medicalLicense}) •{' '}
+                      {formatBangkokTimestamp(req.createdAt)}
+                    </div>
+                    {req.note && (
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        หมายเหตุ: {req.note}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+
+              {isMaster ? (
+                <button
+                  type="button"
+                  onClick={onOpenPendingTab}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-amber-700 active:scale-[0.99]"
+                >
+                  ไปตรวจสอบ / อนุมัติคำขอในแท็บ &ldquo;รออนุมัติ&rdquo;
+                </button>
+              ) : (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg bg-amber-100/70 p-2.5 text-xs font-medium text-amber-950 ring-1 ring-amber-300/80">
+                  <input
+                    type="checkbox"
+                    checked={acknowledgedConflict}
+                    onChange={(e) => {
+                      setAcknowledgedConflict(e.target.checked);
+                      if (error) setError(null);
+                    }}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded accent-amber-700"
+                  />
+                  <span>
+                    รับทราบว่าวันนี้มีคำขอที่รออนุมัติอยู่แล้ว และต้องการส่งคำขอเพิ่มให้ Master พิจารณา
+                  </span>
+                </label>
+              )}
             </div>
           )}
 

@@ -43,6 +43,13 @@ export function PendingRequestsTab({
     () => requests.filter((r) => r.status === 'pending'),
     [requests]
   );
+  const pendingCountByDate = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const req of pendingList) {
+      map[req.dateKey] = (map[req.dateKey] ?? 0) + 1;
+    }
+    return map;
+  }, [pendingList]);
   const reviewedList = useMemo(
     () => requests.filter((r) => r.status !== 'pending'),
     [requests]
@@ -172,6 +179,8 @@ export function PendingRequestsTab({
               const isBusy = busyId === entry.id;
               const isRejectOpen = rejectingId === entry.id;
               const liveDoctor = liveDoctorByDate[entry.dateKey];
+              const sameDayPendingCount =
+                entry.status === 'pending' ? pendingCountByDate[entry.dateKey] ?? 0 : 0;
               const hasDrifted =
                 entry.status === 'pending' &&
                 Boolean(liveDoctor) &&
@@ -220,6 +229,15 @@ export function PendingRequestsTab({
                           </span>
                         )}
                       </div>
+
+                      {sameDayPendingCount > 1 && (
+                        <div className="inline-flex items-center gap-1.5 rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 ring-1 ring-rose-200">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                          <span>
+                            มีคำขอรออนุมัติซ้ำวันเดียวกัน {sameDayPendingCount} รายการ กรุณาตรวจสอบก่อนอนุมัติ
+                          </span>
+                        </div>
+                      )}
 
                       {hasDrifted && (
                         <div className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 ring-1 ring-amber-200">

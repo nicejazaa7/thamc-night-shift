@@ -619,9 +619,16 @@ export function App() {
         row={editingRow}
         isMaster={isMaster}
         masterProfile={masterProfile}
+        pendingRequests={
+          editingRow ? pendingRequestsByDate[editingRow.dateKey] ?? [] : []
+        }
         regularDoctors={knownDoctors.regular}
         partTimeDoctors={knownDoctors.partTime}
         onClose={() => setEditingDateKey(null)}
+        onOpenPendingTab={() => {
+          setEditingDateKey(null);
+          setActiveTab('requests');
+        }}
         onSave={handleSaveShift}
       />
 

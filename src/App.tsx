@@ -1,26 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   CalendarDays,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Cloud,
   Download,
   HardDrive,
   History,
+  Inbox,
+  KeyRound,
   Settings2,
+  ShieldCheck,
   Stethoscope,
-  CheckCircle2,
-  AlertTriangle,
 } from 'lucide-react';
-import {
-  DEFAULT_FIXED_RULES,
-  THAI_MONTH_SHORT,
-  UPFRONT_MONTHS,
-} from './data/defaultRules';
+import { DEFAULT_FIXED_RULES, THAI_MONTH_SHORT } from './data/defaultRules';
 import type {
   ChangeLogEntry,
   FixedRulesConfig,
-  ScheduleDayRow,
+  MasterProfile,
+  ShiftChangeRequest,
   ShiftOverride,
 } from './types/schedule';
 import {
@@ -30,43 +31,86 @@ import {
   formatThaiMonthYear,
   getAllKnownDoctors,
   getDefaultTargetMonth,
+  getUpfrontMonths,
   isBeforeMinMonth,
   shiftMonth,
 } from './utils/scheduleEngine';
+import { authService } from './services/authService';
 import { storageService } from './services/storageService';
 import { ScheduleTable } from './components/ScheduleTable';
 import { EditShiftModal } from './components/EditShiftModal';
 import { ChangeLogPage } from './components/ChangeLogPage';
 import { FixedRulesTab } from './components/FixedRulesTab';
+import { PendingRequestsTab } from './components/PendingRequestsTab';
+import { MasterAuthModal } from './components/MasterAuthModal';
 
-type TabKey = 'schedule' | 'logs' | 'rules';
+type TabKey = 'schedule' | 'requests' | 'logs' | 'rules';
+
+interface ToastState {
+  message: string;
+  variant: 'success' | 'error';
+}
 
 export function App() {
   const initialTarget = useMemo(() => getDefaultTargetMonth(), []);
+  const upfrontMonths = useMemo(() => getUpfrontMonths(), []);
+
   const [year, setYear] = useState(initialTarget.year);
   const [monthIndex0, setMonthIndex0] = useState(initialTarget.monthIndex0);
   const [activeTab, setActiveTab] = useState<TabKey>('schedule');
 
+  const [masterProfile, setMasterProfile] = useState<MasterProfile | null>(null);
+  const [masterModalOpen, setMasterModalOpen] = useState(false);
+
   const [rules, setRules] = useState<FixedRulesConfig>(DEFAULT_FIXED_RULES);
   const [overrides, setOverrides] = useState<Record<string, ShiftOverride>>({});
+  const [loadedOverridesMonthKey, setLoadedOverridesMonthKey] = useState<string | null>(
+    null
+  );
+  const [shiftRequests, setShiftRequests] = useState<ShiftChangeRequest[]>([]);
   const [monthLogs, setMonthLogs] = useState<ChangeLogEntry[]>([]);
   const [allLogs, setAllLogs] = useState<ChangeLogEntry[]>([]);
   const [logScope, setLogScope] = useState<'MONTH' | 'ALL'>('MONTH');
   const [logDateFilter, setLogDateFilter] = useState<string | null>(null);
 
-  const [editingRow, setEditingRow] = useState<ScheduleDayRow | null>(null);
+  const [editingDateKey, setEditingDateKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
+  const isMaster = Boolean(masterProfile);
   const monthKey = useMemo(() => formatMonthKey(year, monthIndex0), [year, monthIndex0]);
+  const isMonthLoading = loadedOverridesMonthKey !== monthKey;
 
-  const showToast = (message: string) => {
-    setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
-    }, 3500);
-  };
+  const showToast = useCallback(
+    (message: string, variant: 'success' | 'error' = 'success') => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({ message, variant });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 3800);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Subscribe to Master Auth
+  useEffect(() => {
+    return authService.subscribeMasterAuth((profile) => {
+      setMasterProfile(profile);
+    });
+  }, []);
 
   // Subscribe to Fixed Rules
   useEffect(() => {
@@ -80,27 +124,56 @@ export function App() {
     return unsub;
   }, []);
 
+  // Subscribe to Shift Change Requests
+  useEffect(() => {
+    const unsub = storageService.subscribeShiftRequests(
+      (data) => setShiftRequests(data),
+      (err) => setSyncError(err.message)
+    );
+    return unsub;
+  }, []);
+
   // Subscribe to current month's overrides
   useEffect(() => {
+    let active = true;
     const unsub = storageService.subscribeMonthOverrides(
       monthKey,
       (data) => {
+        if (!active) return;
         setOverrides(data);
+        setLoadedOverridesMonthKey(monthKey);
         setSyncError(null);
       },
-      (err) => setSyncError(err.message)
+      (err) => {
+        if (!active) return;
+        setSyncError(err.message);
+      }
     );
-    return unsub;
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [monthKey]);
 
-  // Subscribe to current month's change logs
+  // Subscribe to current month's change logs (clear stale previous-month logs immediately)
   useEffect(() => {
+    let active = true;
+    setMonthLogs([]);
     const unsub = storageService.subscribeChangeLogs(
       monthKey,
-      (data) => setMonthLogs(data),
-      (err) => setSyncError(err.message)
+      (data) => {
+        if (!active) return;
+        setMonthLogs(data);
+      },
+      (err) => {
+        if (!active) return;
+        setSyncError(err.message);
+      }
     );
-    return unsub;
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [monthKey]);
 
   // Subscribe to all logs only when viewing "ALL" in the Change Log tab
@@ -119,6 +192,11 @@ export function App() {
     [year, monthIndex0, rules, overrides]
   );
 
+  const editingRow = useMemo(
+    () => (editingDateKey ? rows.find((r) => r.dateKey === editingDateKey) ?? null : null),
+    [rows, editingDateKey]
+  );
+
   const knownDoctors = useMemo(
     () => getAllKnownDoctors(rules, rows),
     [rules, rows]
@@ -132,15 +210,39 @@ export function App() {
     return map;
   }, [monthLogs]);
 
+  const pendingRequests = useMemo(
+    () => shiftRequests.filter((r) => r.status === 'pending'),
+    [shiftRequests]
+  );
+
+  const pendingRequestsByDate = useMemo(() => {
+    const map: Record<string, ShiftChangeRequest[]> = {};
+    for (const req of pendingRequests) {
+      if (!map[req.dateKey]) map[req.dateKey] = [];
+      map[req.dateKey].push(req);
+    }
+    return map;
+  }, [pendingRequests]);
+
+  const liveDoctorByDate = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of rows) {
+      map[row.dateKey] = row.currentDoctor;
+    }
+    return map;
+  }, [rows]);
+
   const selectMonth = (targetYear: number, targetMonthIndex0: number) => {
     setYear(targetYear);
     setMonthIndex0(targetMonthIndex0);
     setLogDateFilter(null);
+    setEditingDateKey(null);
   };
 
+  const prevMonthTarget = shiftMonth(year, monthIndex0, -1);
   const canStepPrev = !isBeforeMinMonth(
-    shiftMonth(year, monthIndex0, -1).year,
-    shiftMonth(year, monthIndex0, -1).monthIndex0
+    prevMonthTarget.year,
+    prevMonthTarget.monthIndex0
   );
 
   const handleStepMonth = (delta: number) => {
@@ -156,28 +258,70 @@ export function App() {
     note?: string;
   }) => {
     if (!editingRow) return;
-    await storageService.saveShiftChange({
-      monthKey,
-      dateKey: editingRow.dateKey,
-      weekday: editingRow.weekdayKey,
-      fixedDoctor: editingRow.fixedDoctor,
-      previousDoctor: editingRow.currentDoctor,
-      newDoctor: payload.newDoctor,
-      editorName: payload.editorName,
-      medicalLicense: payload.medicalLicense,
-      note: payload.note,
-    });
-    showToast(
-      `บันทึกการเปลี่ยนเวรวันที่ ${editingRow.dayOfMonth} เป็น ${payload.newDoctor} เรียบร้อย`
-    );
+
+    if (isMaster) {
+      await storageService.saveShiftChange({
+        monthKey,
+        dateKey: editingRow.dateKey,
+        weekday: editingRow.weekdayKey,
+        fixedDoctor: editingRow.fixedDoctor,
+        previousDoctor: editingRow.currentDoctor,
+        newDoctor: payload.newDoctor,
+        editorName: payload.editorName,
+        medicalLicense: payload.medicalLicense,
+        note: payload.note,
+      });
+      showToast(
+        `บันทึกการเปลี่ยนเวรวันที่ ${editingRow.dayOfMonth} เป็น ${payload.newDoctor} เรียบร้อย`
+      );
+    } else {
+      await storageService.submitShiftRequest({
+        monthKey,
+        dateKey: editingRow.dateKey,
+        weekday: editingRow.weekdayKey,
+        fixedDoctor: editingRow.fixedDoctor,
+        previousDoctor: editingRow.currentDoctor,
+        requestedDoctor: payload.newDoctor,
+        editorName: payload.editorName,
+        medicalLicense: payload.medicalLicense,
+        note: payload.note,
+      });
+      showToast(
+        `ส่งคำขอเปลี่ยนเวรวันที่ ${editingRow.dayOfMonth} เป็น ${payload.newDoctor} แล้ว (รอ Master อนุมัติ)`
+      );
+    }
+  };
+
+  const reviewerLabel =
+    masterProfile?.name || masterProfile?.email || 'Master';
+
+  const handleApproveRequest = async (req: ShiftChangeRequest) => {
+    await storageService.approveShiftRequest(req.id, reviewerLabel);
+    showToast(`อนุมัติเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} เป็น ${req.requestedDoctor} เรียบร้อย`);
+  };
+
+  const handleRejectRequest = async (req: ShiftChangeRequest, reason?: string) => {
+    await storageService.rejectShiftRequest(req.id, reviewerLabel, reason);
+    showToast(`ปฏิเสธคำขอเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} แล้ว`);
   };
 
   const handleExportExcel = async () => {
+    if (isMonthLoading) {
+      showToast('กรุณารอข้อมูลเดือนนี้โหลดเสร็จก่อนส่งออกไฟล์', 'error');
+      return;
+    }
     try {
       setExporting(true);
       const { downloadScheduleExcel } = await import('./utils/excelExport');
       const filename = await downloadScheduleExcel({ year, monthIndex0, rows });
       showToast(`ส่งออกไฟล์ ${filename} เรียบร้อย`);
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `ส่งออกไฟล์ไม่สำเร็จ: ${err.message}`
+          : 'ไม่สามารถส่งออกไฟล์ Excel ได้ กรุณาลองใหม่อีกครั้ง',
+        'error'
+      );
     } finally {
       setExporting(false);
     }
@@ -191,6 +335,8 @@ export function App() {
 
   const thaiMonthLabel = formatThaiMonthYear(year, monthIndex0);
   const enMonthLabel = formatEnMonthYear(year, monthIndex0);
+  const showMonthBar =
+    activeTab === 'schedule' || (activeTab === 'logs' && logScope === 'MONTH');
 
   return (
     <div className="min-h-screen bg-slate-50 pb-[max(3.5rem,env(safe-area-inset-bottom))]">
@@ -218,7 +364,8 @@ export function App() {
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* Sync Status Pill */}
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium sm:px-3 sm:text-xs ${
+              title={storageService.mode === 'firebase' ? 'Live Firestore Sync' : 'Local Storage Mode'}
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium sm:px-3 sm:text-xs ${
                 storageService.mode === 'firebase'
                   ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
                   : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
@@ -228,22 +375,45 @@ export function App() {
                 <>
                   <Cloud className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Live Sync</span>
-                  <span className="sm:hidden">Live</span>
                 </>
               ) : (
                 <>
                   <HardDrive className="h-3.5 w-3.5" />
-                  Local
+                  <span className="hidden sm:inline">Local</span>
                 </>
               )}
             </span>
+
+            {/* Master Auth Button */}
+            <button
+              type="button"
+              onClick={() => setMasterModalOpen(true)}
+              aria-label={isMaster ? 'จัดการบัญชี Master' : 'เข้าสู่ระบบ Master'}
+              className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 sm:min-h-[40px] sm:px-3 ${
+                isMaster
+                  ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-100'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {isMaster ? (
+                <>
+                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  <span>Master</span>
+                </>
+              ) : (
+                <>
+                  <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+                  <span className="hidden sm:inline">Master</span>
+                </>
+              )}
+            </button>
 
             {/* Export Button */}
             <button
               type="button"
               onClick={handleExportExcel}
-              disabled={exporting}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700 active:scale-95 disabled:opacity-60 sm:min-h-[40px] sm:px-3.5 sm:text-sm"
+              disabled={exporting || isMonthLoading}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700 active:scale-95 disabled:opacity-60 sm:min-h-[40px] sm:px-3.5 sm:text-sm"
             >
               <Download className="h-4 w-4" />
               <span className="sm:hidden">{exporting ? '...' : '.xlsx'}</span>
@@ -255,47 +425,71 @@ export function App() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="mx-auto flex max-w-5xl items-center px-2 sm:gap-1 sm:px-6">
+        <div className="mx-auto flex max-w-5xl items-center px-1.5 sm:gap-1 sm:px-6">
           <button
             type="button"
             onClick={() => setActiveTab('schedule')}
-            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-2.5 text-xs font-semibold transition sm:flex-none sm:px-3.5 sm:text-sm ${
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1.5 py-2.5 text-[11px] font-semibold transition sm:flex-none sm:gap-1.5 sm:px-3.5 sm:text-sm ${
               activeTab === 'schedule'
                 ? 'border-[#1B365D] text-[#1B365D]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <CalendarDays className="h-4 w-4 shrink-0" />
-            ตารางเวร
+            <span>ตารางเวร</span>
           </button>
+
           <button
             type="button"
-            onClick={() => setActiveTab('logs')}
-            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-2.5 text-xs font-semibold transition sm:flex-none sm:px-3.5 sm:text-sm ${
+            onClick={() => setActiveTab('requests')}
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1.5 py-2.5 text-[11px] font-semibold transition sm:flex-none sm:gap-1.5 sm:px-3.5 sm:text-sm ${
+              activeTab === 'requests'
+                ? 'border-[#1B365D] text-[#1B365D]'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Inbox className="h-4 w-4 shrink-0" />
+            <span>รออนุมัติ</span>
+            {pendingRequests.length > 0 && (
+              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 sm:text-[11px]">
+                {pendingRequests.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setLogDateFilter(null);
+              setActiveTab('logs');
+            }}
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1.5 py-2.5 text-[11px] font-semibold transition sm:flex-none sm:gap-1.5 sm:px-3.5 sm:text-sm ${
               activeTab === 'logs'
                 ? 'border-[#1B365D] text-[#1B365D]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <History className="h-4 w-4 shrink-0" />
-            ประวัติแก้ไข
+            <span className="sm:hidden">ประวัติ</span>
+            <span className="hidden sm:inline">ประวัติแก้ไข</span>
             {monthLogs.length > 0 && (
-              <span className="rounded-full bg-blue-100 px-1.5 py-0.5 text-[11px] font-bold text-blue-700">
+              <span className="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 sm:text-[11px]">
                 {monthLogs.length}
               </span>
             )}
           </button>
+
           <button
             type="button"
             onClick={() => setActiveTab('rules')}
-            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-2.5 text-xs font-semibold transition sm:flex-none sm:px-3.5 sm:text-sm ${
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1.5 py-2.5 text-[11px] font-semibold transition sm:flex-none sm:gap-1.5 sm:px-3.5 sm:text-sm ${
               activeTab === 'rules'
                 ? 'border-[#1B365D] text-[#1B365D]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <Settings2 className="h-4 w-4 shrink-0" />
-            ตาราง Fix
+            <span>ตาราง Fix</span>
           </button>
         </div>
       </header>
@@ -312,8 +506,8 @@ export function App() {
           </div>
         )}
 
-        {/* Month Selector Bar (visible on schedule & logs tabs) */}
-        {activeTab !== 'rules' && (
+        {/* Month Selector Bar */}
+        {showMonthBar && (
           <div className="space-y-3 rounded-2xl bg-white px-3.5 py-3 shadow-xs ring-1 ring-slate-200 sm:px-4 sm:py-3.5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center justify-between gap-2 sm:justify-start">
@@ -342,9 +536,9 @@ export function App() {
                 </button>
               </div>
 
-              {/* Quick Month Jump Pills: Dec 2026 – May 2027 (horizontal scroll on mobile) */}
+              {/* Quick Month Jump Pills (horizontal scroll on mobile) */}
               <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-1 pb-0.5 sm:flex-wrap sm:overflow-visible">
-                {UPFRONT_MONTHS.map((m) => {
+                {upfrontMonths.map((m) => {
                   const isActive = m.year === year && m.monthIndex0 === monthIndex0;
                   const shortThaiYear = String(m.year + 543).slice(-2);
                   return (
@@ -372,9 +566,24 @@ export function App() {
           <ScheduleTable
             rows={rows}
             regularDoctors={rules.regularDoctors}
-            onEditRow={(row) => setEditingRow(row)}
+            isMaster={isMaster}
+            isLoading={isMonthLoading}
+            pendingRequestsByDate={pendingRequestsByDate}
+            onEditRow={(row) => setEditingDateKey(row.dateKey)}
             onViewDayLog={handleViewDayLog}
+            onOpenPendingTab={() => setActiveTab('requests')}
             logCountByDate={logCountByDate}
+          />
+        )}
+
+        {activeTab === 'requests' && (
+          <PendingRequestsTab
+            requests={shiftRequests}
+            isMaster={isMaster}
+            liveDoctorByDate={liveDoctorByDate}
+            onOpenMasterLogin={() => setMasterModalOpen(true)}
+            onApprove={handleApproveRequest}
+            onReject={handleRejectRequest}
           />
         )}
 
@@ -395,6 +604,8 @@ export function App() {
         {activeTab === 'rules' && (
           <FixedRulesTab
             rules={rules}
+            isMaster={isMaster}
+            onOpenMasterLogin={() => setMasterModalOpen(true)}
             onSaveRules={async (updated) => {
               await storageService.saveFixedRules(updated);
               showToast('บันทึกตาราง Fix และรายชื่อแพทย์เรียบร้อย');
@@ -403,20 +614,39 @@ export function App() {
         )}
       </main>
 
-      {/* Edit Modal */}
+      {/* Edit / Request Shift Modal */}
       <EditShiftModal
         row={editingRow}
+        isMaster={isMaster}
+        masterProfile={masterProfile}
         regularDoctors={knownDoctors.regular}
         partTimeDoctors={knownDoctors.partTime}
-        onClose={() => setEditingRow(null)}
+        onClose={() => setEditingDateKey(null)}
         onSave={handleSaveShift}
       />
 
-      {/* Toast Notification */}
+      {/* Master Authentication Modal */}
+      <MasterAuthModal
+        open={masterModalOpen}
+        master={masterProfile}
+        onClose={() => setMasterModalOpen(false)}
+        onSuccess={(msg) => showToast(msg)}
+      />
+
+      {/* Safe-Area Mobile Toast Notification */}
       {toast && (
-        <div className="fixed right-4 bottom-4 z-50 flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white shadow-xl">
-          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-          <span>{toast}</span>
+        <div
+          role="status"
+          className={`fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 flex items-center gap-2.5 rounded-xl px-4 py-3 text-sm font-medium text-white shadow-xl sm:right-4 sm:left-auto sm:max-w-md ${
+            toast.variant === 'error' ? 'bg-rose-700' : 'bg-slate-900'
+          }`}
+        >
+          {toast.variant === 'error' ? (
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-200" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          )}
+          <span className="leading-snug">{toast.message}</span>
         </div>
       )}
     </div>

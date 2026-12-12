@@ -208,7 +208,10 @@ export async function downloadScheduleExcel(
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // Defer revocation so iOS Safari / WebKit finishes initiating the blob download
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 10_000);
 
   return filename;
 }

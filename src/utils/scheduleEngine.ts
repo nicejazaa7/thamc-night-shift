@@ -4,6 +4,7 @@ import {
   PUBLIC_HOLIDAYS,
   THAI_MONTH_NAMES,
   EN_MONTH_NAMES,
+  UPFRONT_MONTHS,
   WEEKDAY_FULL_EN,
   WEEKDAY_KEYS,
   WEEKDAY_THAI,
@@ -12,12 +13,17 @@ import type {
   DayType,
   DoctorShiftCount,
   FixedRulesConfig,
+  FixedScheduleMatrix,
   ScheduleDayRow,
   ShiftOverride,
   WeekdayKey,
 } from '../types/schedule';
 
 export const LICENSE_REGEX = /^\d{5}$/;
+
+export function extractMedicalLicenseDigits(value: string): string {
+  return value.replace(/\D/g, '').slice(0, 5);
+}
 
 export function isValidMedicalLicense(value: string): boolean {
   return LICENSE_REGEX.test(value.trim());
@@ -72,6 +78,95 @@ export function getDefaultTargetMonth(now: Date = new Date()): {
     return { year: MIN_YEAR, monthIndex0: MIN_MONTH_INDEX0 };
   }
   return candidate;
+}
+
+/**
+ * Returns 5 quick-jump months: Jan–May 2027 during the initial rollout window,
+ * then dynamically tracks the current target month + next 4 months afterwards.
+ */
+export function getUpfrontMonths(
+  now: Date = new Date()
+): { year: number; monthIndex0: number }[] {
+  const target = getDefaultTargetMonth(now);
+  const lastInitial = UPFRONT_MONTHS[UPFRONT_MONTHS.length - 1];
+  const withinInitialWindow =
+    target.year < lastInitial.year ||
+    (target.year === lastInitial.year && target.monthIndex0 <= lastInitial.monthIndex0);
+
+  if (withinInitialWindow) {
+    return UPFRONT_MONTHS;
+  }
+
+  return Array.from({ length: 5 }, (_, idx) =>
+    shiftMonth(target.year, target.monthIndex0, idx)
+  );
+}
+
+const MATRIX_WEEKS: (1 | 2 | 3 | 4 | 5)[] = [1, 2, 3, 4, 5];
+
+export type NormalizeFixedRulesResult =
+  | { ok: true; rules: FixedRulesConfig }
+  | { ok: false; error: string };
+
+/**
+ * Trims all matrix cells, validates none are blank, syncs Tuesday cells when
+ * tuesdaySplitDay15 is enabled, and derives a clean regular/part-time roster.
+ */
+export function normalizeFixedRules(
+  matrix: FixedScheduleMatrix,
+  partTimeDoctors: string[],
+  tuesdaySplitDay15: boolean
+): NormalizeFixedRulesResult {
+  const cleanedMatrix = {} as FixedScheduleMatrix;
+
+  for (const w of MATRIX_WEEKS) {
+    const row = {} as Record<WeekdayKey, string>;
+    for (const d of WEEKDAY_KEYS) {
+      row[d] = (matrix[w]?.[d] ?? '').trim();
+    }
+    cleanedMatrix[w] = row;
+  }
+
+  if (tuesdaySplitDay15) {
+    const firstHalfTue = cleanedMatrix[1].Tue;
+    const secondHalfTue = cleanedMatrix[3].Tue;
+    cleanedMatrix[2].Tue = firstHalfTue;
+    cleanedMatrix[4].Tue = secondHalfTue;
+    cleanedMatrix[5].Tue = secondHalfTue;
+  }
+
+  const regularSet = new Set<string>();
+  for (const w of MATRIX_WEEKS) {
+    for (const d of WEEKDAY_KEYS) {
+      const value = cleanedMatrix[w][d];
+      if (!value) {
+        return {
+          ok: false,
+          error: `กรุณากรอกชื่อแพทย์ในตาราง Fix ให้ครบทุกช่อง (พบช่องว่างที่สัปดาห์ ${w} วัน ${d})`,
+        };
+      }
+      regularSet.add(value);
+    }
+  }
+
+  const cleanedPartTime: string[] = [];
+  const seenPartTime = new Set<string>();
+  for (const rawName of partTimeDoctors) {
+    const cleaned = rawName.trim();
+    if (!cleaned || regularSet.has(cleaned) || seenPartTime.has(cleaned)) continue;
+    seenPartTime.add(cleaned);
+    cleanedPartTime.push(cleaned);
+  }
+
+  return {
+    ok: true,
+    rules: {
+      matrix: cleanedMatrix,
+      regularDoctors: Array.from(regularSet),
+      partTimeDoctors: cleanedPartTime,
+      tuesdaySplitDay15,
+    },
+  };
 }
 
 /**

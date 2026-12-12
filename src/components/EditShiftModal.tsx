@@ -1,17 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  X,
-  RotateCcw,
-  CheckCircle2,
   AlertCircle,
-  UserCheck,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  RotateCcw,
+  Send,
   ShieldCheck,
+  UserCheck,
+  X,
 } from 'lucide-react';
-import type { ScheduleDayRow } from '../types/schedule';
-import { formatThaiDate, isValidMedicalLicense } from '../utils/scheduleEngine';
+import type { MasterProfile, ScheduleDayRow } from '../types/schedule';
+import {
+  extractMedicalLicenseDigits,
+  formatThaiDate,
+  isValidMedicalLicense,
+} from '../utils/scheduleEngine';
 
 interface EditShiftModalProps {
   row: ScheduleDayRow | null;
+  isMaster: boolean;
+  masterProfile: MasterProfile | null;
   regularDoctors: string[];
   partTimeDoctors: string[];
   onClose: () => void;
@@ -29,6 +38,7 @@ interface DoctorChipPickerProps {
   regularDoctors: string[];
   partTimeDoctors: string[];
   partTimeHint?: string;
+  currentDoctor?: string;
 }
 
 function DoctorChipPicker({
@@ -37,6 +47,7 @@ function DoctorChipPicker({
   regularDoctors,
   partTimeDoctors,
   partTimeHint,
+  currentDoctor,
 }: DoctorChipPickerProps) {
   const trimmed = value.trim();
   const query = trimmed.toLowerCase();
@@ -73,19 +84,24 @@ function DoctorChipPicker({
           </p>
           <div className="flex flex-wrap gap-2 sm:gap-1.5">
             {filteredRegular.map((docName) => {
+              const isCurrent = Boolean(currentDoctor && docName === currentDoctor);
               const selected = trimmed === docName;
               return (
                 <button
                   key={docName}
                   type="button"
+                  disabled={isCurrent}
                   onClick={() => onSelect(docName)}
                   className={`rounded-xl px-3 py-2 text-sm font-medium transition active:scale-95 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-xs ${
-                    selected
+                    isCurrent
+                      ? 'cursor-not-allowed bg-slate-100 text-slate-400 ring-1 ring-slate-200'
+                      : selected
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
                   {docName}
+                  {isCurrent && <span className="ml-1 text-[10px]">(ปัจจุบัน)</span>}
                 </button>
               );
             })}
@@ -100,19 +116,24 @@ function DoctorChipPicker({
           </p>
           <div className="flex flex-wrap gap-2 sm:gap-1.5">
             {filteredPartTime.map((docName) => {
+              const isCurrent = Boolean(currentDoctor && docName === currentDoctor);
               const selected = trimmed === docName;
               return (
                 <button
                   key={docName}
                   type="button"
+                  disabled={isCurrent}
                   onClick={() => onSelect(docName)}
                   className={`rounded-xl px-3 py-2 text-sm font-medium transition active:scale-95 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-xs ${
-                    selected
+                    isCurrent
+                      ? 'cursor-not-allowed bg-slate-100 text-slate-400 ring-1 ring-slate-200'
+                      : selected
                       ? 'bg-emerald-600 text-white shadow-xs'
                       : 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100'
                   }`}
                 >
                   {docName}
+                  {isCurrent && <span className="ml-1 text-[10px]">(ปัจจุบัน)</span>}
                 </button>
               );
             })}
@@ -125,6 +146,8 @@ function DoctorChipPicker({
 
 export function EditShiftModal({
   row,
+  isMaster,
+  masterProfile,
   regularDoctors,
   partTimeDoctors,
   onClose,
@@ -137,36 +160,56 @@ export function EditShiftModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const openedDoctorRef = useRef<string | null>(null);
+  const rowDateKey = row?.dateKey ?? null;
+
+  // Reset form only when opening a different date (not on live Firestore updates to the same row)
   useEffect(() => {
-    if (row) {
+    if (rowDateKey && row) {
+      openedDoctorRef.current = row.currentDoctor;
       setNewDoctor('');
-      setEditorName('');
-      setMedicalLicense('');
+      setEditorName(isMaster && masterProfile?.name ? masterProfile.name : '');
+      setMedicalLicense(
+        isMaster && masterProfile?.medicalLicense ? masterProfile.medicalLicense : ''
+      );
       setNote('');
       setError(null);
       setSaving(false);
+    } else {
+      openedDoctorRef.current = null;
     }
-  }, [row]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowDateKey, isMaster]);
 
-  // Prevent background page scroll while modal is open on iOS/Android
+  // Prevent background scroll + support Escape key dismissal
   useEffect(() => {
-    if (!row) return;
+    if (!rowDateKey) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [row]);
+  }, [rowDateKey, saving, onClose]);
 
   if (!row) return null;
 
   const trimmedDoctor = newDoctor.trim();
   const isUnchanged = trimmedDoctor === row.currentDoctor;
   const licenseValid = isValidMedicalLicense(medicalLicense);
+  const liveDoctorChanged =
+    openedDoctorRef.current !== null &&
+    openedDoctorRef.current !== row.currentDoctor;
 
   const handleLicenseChange = (val: string) => {
-    const digitsOnly = val.replace(/\D/g, '').slice(0, 5);
-    setMedicalLicense(digitsOnly);
+    setMedicalLicense(extractMedicalLicenseDigits(val));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -178,11 +221,11 @@ export function EditShiftModal({
       return;
     }
     if (isUnchanged) {
-      setError('ชื่อแพทย์ยังเหมือนเดิม กรุณาเลือกหรือพิมพ์ชื่อแพทย์คนใหม่');
+      setError('ชื่อแพทย์ยังเหมือนเดิมในตาราง กรุณาเลือกหรือพิมพ์ชื่อแพทย์คนใหม่');
       return;
     }
     if (!editorName.trim()) {
-      setError('กรุณาระบุชื่อผู้ทำรายการ (Editor Name)');
+      setError('กรุณาระบุชื่อผู้ทำรายการ');
       return;
     }
     if (!licenseValid) {
@@ -208,12 +251,25 @@ export function EditShiftModal({
     }
   };
 
+  const validationHint = !trimmedDoctor
+    ? null
+    : isUnchanged
+    ? 'ชื่อแพทย์นี้ตรงกับแพทย์ปัจจุบันในตารางแล้ว'
+    : !editorName.trim()
+    ? 'กรุณาระบุชื่อผู้ทำรายการด้านล่าง'
+    : !licenseValid
+    ? `กรุณากรอกเลขที่ใบประกอบวิชาชีพให้ครบ 5 หลัก (${medicalLicense.length}/5)`
+    : null;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 backdrop-blur-xs sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="edit-shift-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
     >
       <div className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl ring-1 ring-slate-200 sm:max-h-[90vh] sm:max-w-lg sm:rounded-2xl">
         {/* Sticky Header */}
@@ -221,7 +277,7 @@ export function EditShiftModal({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="edit-shift-title" className="text-lg font-bold text-slate-900">
-                เปลี่ยนเวรแพทย์
+                {isMaster ? 'เปลี่ยนเวรแพทย์ (Master)' : 'ส่งคำขอเปลี่ยนเวร'}
               </h2>
               {row.isHoliday && (
                 <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white">
@@ -241,8 +297,9 @@ export function EditShiftModal({
           <button
             type="button"
             onClick={onClose}
+            disabled={saving}
             className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/70 hover:text-slate-700"
-            aria-label="Close"
+            aria-label="ปิดหน้าต่าง"
           >
             <X className="h-5 w-5" />
           </button>
@@ -251,9 +308,36 @@ export function EditShiftModal({
         {/* Scrollable Body */}
         <form
           id="edit-shift-form"
+          noValidate
           onSubmit={handleSubmit}
           className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6"
         >
+          {/* Role Mode Info Banner */}
+          {isMaster ? (
+            <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 ring-1 ring-emerald-200">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>สิทธิ์ Master: การเปลี่ยนเวรจะมีผลกับตารางและบันทึกลงประวัติทันที</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
+              <Clock className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                คำขอจะแสดงสถานะ <strong>รออนุมัติ</strong> บนตาราง และจะมีผลเมื่อ Master กดยืนยัน
+              </span>
+            </div>
+          )}
+
+          {/* Live concurrent update warning */}
+          {liveDoctorChanged && (
+            <div className="flex items-start gap-2 rounded-xl bg-amber-100/80 px-3.5 py-2.5 text-xs font-medium text-amber-950 ring-1 ring-amber-300">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <span>
+                เวรวันนี้เพิ่งถูกอัปเดตเป็น <strong>{row.currentDoctor}</strong>{' '}
+                ขณะที่คุณเปิดหน้าต่างนี้ กรุณาตรวจสอบก่อนบันทึก
+              </span>
+            </div>
+          )}
+
           {/* Context summary */}
           <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-sm ring-1 ring-slate-200/70">
             <div>
@@ -298,16 +382,23 @@ export function EditShiftModal({
               id="new-doctor-input"
               type="text"
               value={newDoctor}
-              onChange={(e) => setNewDoctor(e.target.value)}
+              onChange={(e) => {
+                setNewDoctor(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder="แตะเลือกชื่อด้านล่าง หรือพิมพ์ชื่อแพทย์คนใหม่"
               className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-medium text-slate-900 shadow-2xs focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none sm:text-sm"
             />
 
             <DoctorChipPicker
               value={newDoctor}
-              onSelect={setNewDoctor}
+              onSelect={(name) => {
+                setNewDoctor(name);
+                if (error) setError(null);
+              }}
               regularDoctors={regularDoctors}
               partTimeDoctors={partTimeDoctors}
+              currentDoctor={row.currentDoctor}
               partTimeHint="แพทย์ Part-time (หรือพิมพ์ชื่อใหม่ในช่องด้านบนได้)"
             />
           </div>
@@ -317,8 +408,8 @@ export function EditShiftModal({
           {/* Step 2: Mandatory verification fields */}
           <div className="space-y-4 rounded-xl bg-blue-50/50 p-4 ring-1 ring-blue-100">
             <div className="flex items-center gap-2 text-xs font-semibold text-blue-900">
-              <ShieldCheck className="h-4 w-4 text-blue-600" />
-              ยืนยันตัวตนก่อนบันทึก (บันทึกลงประวัติการเปลี่ยนเวร)
+              <ShieldCheck className="h-4 w-4 shrink-0 text-blue-600" />
+              ยืนยันตัวตนผู้แจ้งเปลี่ยนเวร (บันทึกลงประวัติ)
             </div>
 
             <div>
@@ -333,15 +424,20 @@ export function EditShiftModal({
                 id="editor-name-input"
                 type="text"
                 value={editorName}
-                onChange={(e) => setEditorName(e.target.value)}
+                onChange={(e) => {
+                  setEditorName(e.target.value);
+                  if (error) setError(null);
+                }}
                 placeholder="แตะเลือกชื่อด้านล่าง หรือพิมพ์ชื่อผู้ทำรายการ"
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none sm:py-2 sm:text-sm"
-                required
               />
 
               <DoctorChipPicker
                 value={editorName}
-                onSelect={setEditorName}
+                onSelect={(name) => {
+                  setEditorName(name);
+                  if (error) setError(null);
+                }}
                 regularDoctors={regularDoctors}
                 partTimeDoctors={partTimeDoctors}
                 partTimeHint="แพทย์ Part-time (หรือพิมพ์ชื่อเองในช่องด้านบน)"
@@ -371,12 +467,13 @@ export function EditShiftModal({
                   type="text"
                   inputMode="numeric"
                   pattern="\d{5}"
-                  maxLength={5}
                   value={medicalLicense}
-                  onChange={(e) => handleLicenseChange(e.target.value)}
-                  placeholder="กรอกตัวเลข 5 หลัก เช่น 54321"
+                  onChange={(e) => {
+                    handleLicenseChange(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  placeholder="กรอกหรือวางเลข ว. 5 หลัก เช่น 54321"
                   className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-base tracking-widest text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none sm:py-2 sm:text-sm"
-                  required
                 />
                 {licenseValid && (
                   <CheckCircle2 className="pointer-events-none absolute top-1/2 right-3 h-5 w-5 -translate-y-1/2 text-emerald-500 sm:h-4 sm:w-4" />
@@ -394,6 +491,7 @@ export function EditShiftModal({
               <input
                 id="shift-note-input"
                 type="text"
+                maxLength={300}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="เช่น แลกเวรกับ อ.กัญจน์"
@@ -401,14 +499,21 @@ export function EditShiftModal({
               />
             </div>
           </div>
-
-          {error && (
-            <div className="flex items-start gap-2 rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700 ring-1 ring-rose-200">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
         </form>
+
+        {/* Always-visible Error or Inline Validation Hint above Sticky Footer */}
+        {(error || validationHint) && (
+          <div className="shrink-0 border-t border-slate-100 bg-white px-5 pt-2.5 sm:px-6">
+            {error ? (
+              <div className="flex items-start gap-2 rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 ring-1 ring-rose-200 sm:text-sm">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            ) : (
+              <p className="text-xs font-medium text-amber-700">{validationHint}</p>
+            )}
+          </div>
+        )}
 
         {/* Sticky Footer (Safe-area aware for iPhone home bar) */}
         <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-slate-100 bg-white px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
@@ -423,13 +528,23 @@ export function EditShiftModal({
           <button
             type="submit"
             form="edit-shift-form"
-            disabled={
-              saving || isUnchanged || !trimmedDoctor || !editorName.trim() || !licenseValid
-            }
-            className="inline-flex min-h-[44px] flex-2 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 sm:flex-none"
+            disabled={saving}
+            className={`inline-flex min-h-[44px] flex-2 items-center justify-center gap-1.5 rounded-xl px-5 py-2 text-sm font-semibold text-white shadow-xs transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none ${
+              isMaster
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : 'bg-blue-600 hover:bg-blue-700'
+            }`}
           >
-            <UserCheck className="h-4 w-4" />
-            {saving ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนเวร'}
+            {isMaster ? (
+              <UserCheck className="h-4 w-4" />
+            ) : (
+              <Send className="h-4 w-4" />
+            )}
+            {saving
+              ? 'กำลังส่งข้อมูล...'
+              : isMaster
+              ? 'บันทึกทันที (Master)'
+              : 'ส่งคำขอให้ Master อนุมัติ'}
           </button>
         </div>
       </div>

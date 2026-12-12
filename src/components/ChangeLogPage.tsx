@@ -1,5 +1,13 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, Clock, FileSearch, FilterX, History, Shield } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  FileSearch,
+  FilterX,
+  History,
+  Shield,
+} from 'lucide-react';
 import { WEEKDAY_THAI } from '../data/defaultRules';
 import type { ChangeLogEntry } from '../types/schedule';
 import { formatBangkokTimestamp, formatThaiDate } from '../utils/scheduleEngine';
@@ -34,7 +42,8 @@ export function ChangeLogPage({
         entry.editorName.toLowerCase().includes(q) ||
         entry.medicalLicense.includes(q) ||
         entry.dateKey.includes(q) ||
-        (entry.note?.toLowerCase().includes(q) ?? false)
+        (entry.note?.toLowerCase().includes(q) ?? false) ||
+        (entry.approvedBy?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [logs, dateFilter, search]);
@@ -48,7 +57,7 @@ export function ChangeLogPage({
             <button
               type="button"
               onClick={() => onChangeScope('MONTH')}
-              className={`rounded-lg px-3 py-1.5 transition ${
+              className={`min-h-[40px] rounded-lg px-3 py-1.5 transition ${
                 scope === 'MONTH'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -59,7 +68,7 @@ export function ChangeLogPage({
             <button
               type="button"
               onClick={() => onChangeScope('ALL')}
-              className={`rounded-lg px-3 py-1.5 transition ${
+              className={`min-h-[40px] rounded-lg px-3 py-1.5 transition ${
                 scope === 'ALL'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -73,7 +82,7 @@ export function ChangeLogPage({
             <button
               type="button"
               onClick={onClearDateFilter}
-              className="inline-flex items-center gap-1 rounded-xl bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 ring-1 ring-blue-200 hover:bg-blue-100"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 ring-1 ring-blue-200 hover:bg-blue-100"
             >
               <FilterX className="h-3.5 w-3.5" />
               เฉพาะวันที่ {formatThaiDate(dateFilter)} (ล้างตัวกรอง)
@@ -95,7 +104,7 @@ export function ChangeLogPage({
 
       {/* Log List */}
       <div className="overflow-hidden rounded-2xl bg-white shadow-xs ring-1 ring-slate-200">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3.5 sm:px-5">
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <History className="h-4 w-4 text-blue-600" />
             ประวัติการเปลี่ยนเวร ({filteredLogs.length} รายการ)
@@ -110,7 +119,7 @@ export function ChangeLogPage({
               ยังไม่มีประวัติการเปลี่ยนเวรในช่วงที่เลือก
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              เมื่อมีการเปลี่ยนเวรในหน้าตาราง ระบบจะบันทึกชื่อผู้แก้ไขและเลขที่ใบประกอบวิชาชีพที่นี่โดยอัตโนมัติ
+              เมื่อมีการยืนยันการเปลี่ยนเวร ระบบจะบันทึกชื่อผู้แจ้ง เลขที่ใบประกอบวิชาชีพ และผู้อนุมัติที่นี่โดยอัตโนมัติ
             </p>
           </div>
         ) : (
@@ -120,7 +129,7 @@ export function ChangeLogPage({
               return (
                 <div
                   key={entry.id}
-                  className="flex flex-col justify-between gap-3 px-5 py-4 transition hover:bg-slate-50/70 sm:flex-row sm:items-center"
+                  className="flex flex-col justify-between gap-3 px-4 py-4 transition hover:bg-slate-50/70 sm:flex-row sm:items-center sm:px-5"
                 >
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -132,13 +141,19 @@ export function ChangeLogPage({
                           คืนค่าตามตาราง Fix
                         </span>
                       )}
+                      {entry.approvedBy && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200">
+                          <CheckCircle2 className="h-3 w-3" />
+                          อนุมัติโดย {entry.approvedBy}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-sm">
                       <span className="font-medium text-slate-500 line-through">
                         {entry.previousDoctor}
                       </span>
-                      <ArrowRight className="h-4 w-4 text-blue-500" />
+                      <ArrowRight className="h-4 w-4 shrink-0 text-blue-500" />
                       <span className="font-bold text-slate-900">
                         {entry.newDoctor}
                       </span>
@@ -157,8 +172,8 @@ export function ChangeLogPage({
                   </div>
 
                   <div className="flex flex-col items-start gap-1 text-xs sm:items-end">
-                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-blue-900 ring-1 ring-blue-100">
-                      <Shield className="h-3.5 w-3.5 text-blue-600" />
+                    <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-blue-900 ring-1 ring-blue-100">
+                      <Shield className="h-3.5 w-3.5 shrink-0 text-blue-600" />
                       <span>{entry.editorName}</span>
                       <span className="font-mono text-blue-700">
                         (ว.{entry.medicalLicense})

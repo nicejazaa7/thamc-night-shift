@@ -34,7 +34,49 @@ export interface ChangeLogEntry {
   editorName: string;
   medicalLicense: string;
   note?: string;
+  approvedBy?: string;
+  requestId?: string;
   createdAt: string; // ISO timestamp
+}
+
+export type ShiftRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ShiftChangeRequest {
+  id: string;
+  monthKey: string; // "YYYY-MM"
+  dateKey: string; // "YYYY-MM-DD"
+  weekday: WeekdayKey;
+  fixedDoctor: string;
+  previousDoctor: string;
+  requestedDoctor: string;
+  editorName: string;
+  medicalLicense: string;
+  note?: string;
+  status: ShiftRequestStatus;
+  createdAt: string; // ISO timestamp
+  reviewedAt?: string; // ISO timestamp
+  reviewedBy?: string;
+  reviewNote?: string;
+}
+
+export interface CreateShiftRequestInput {
+  monthKey: string;
+  dateKey: string;
+  weekday: WeekdayKey;
+  fixedDoctor: string;
+  previousDoctor: string;
+  requestedDoctor: string;
+  editorName: string;
+  medicalLicense: string;
+  note?: string;
+}
+
+export interface MasterProfile {
+  uid: string;
+  email: string | null;
+  name?: string;
+  medicalLicense?: string;
+  isDemo?: boolean;
 }
 
 export type DayType = 'weekday' | 'weekend' | 'holiday';

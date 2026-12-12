@@ -1,25 +1,38 @@
-import { CalendarHeart, Edit3, History } from 'lucide-react';
+import { CalendarHeart, Clock, Edit3, History, Loader2 } from 'lucide-react';
 import { WEEKDAY_THAI_SHORT } from '../data/defaultRules';
-import type { ScheduleDayRow } from '../types/schedule';
+import type { ScheduleDayRow, ShiftChangeRequest } from '../types/schedule';
 
 interface ScheduleTableProps {
   rows: ScheduleDayRow[];
   regularDoctors: string[];
+  isMaster: boolean;
+  isLoading: boolean;
+  pendingRequestsByDate: Record<string, ShiftChangeRequest[]>;
   onEditRow: (row: ScheduleDayRow) => void;
   onViewDayLog: (dateKey: string) => void;
+  onOpenPendingTab: () => void;
   logCountByDate: Record<string, number>;
 }
 
 export function ScheduleTable({
   rows,
   regularDoctors,
+  isMaster,
+  isLoading,
+  pendingRequestsByDate,
   onEditRow,
   onViewDayLog,
+  onOpenPendingTab,
   logCountByDate,
 }: ScheduleTableProps) {
   const regularSet = new Set(regularDoctors);
   const modifiedCount = rows.filter((r) => r.isModified).length;
   const holidayCount = rows.filter((r) => r.isHoliday).length;
+  const monthPendingCount = rows.reduce(
+    (sum, r) => sum + (pendingRequestsByDate[r.dateKey]?.length ?? 0),
+    0
+  );
+  const actionLabel = isMaster ? 'เปลี่ยนเวร' : 'ขอเปลี่ยนเวร';
 
   return (
     <div className="overflow-hidden rounded-2xl bg-white shadow-xs ring-1 ring-slate-200">
@@ -29,6 +42,12 @@ export function ScheduleTable({
           <span className="font-semibold text-slate-800">
             ทั้งหมด {rows.length} เวร
           </span>
+          {isLoading && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              กำลังซิงก์ข้อมูล...
+            </span>
+          )}
           {holidayCount > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
               <CalendarHeart className="h-3 w-3" />
@@ -39,6 +58,16 @@ export function ScheduleTable({
             <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-blue-200/70">
               เปลี่ยนเวรแล้ว {modifiedCount} วัน
             </span>
+          )}
+          {monthPendingCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenPendingTab}
+              className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 transition hover:bg-amber-100"
+            >
+              <Clock className="h-3 w-3" />
+              รออนุมัติ {monthPendingCount} รายการ
+            </button>
           )}
         </div>
 
@@ -60,7 +89,7 @@ export function ScheduleTable({
       </div>
 
       {/* Desktop Table */}
-      <div className="hidden overflow-x-auto sm:block">
+      <div className={`hidden overflow-x-auto sm:block ${isLoading ? 'opacity-65' : ''}`}>
         <table className="w-full border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50/90 text-xs font-semibold tracking-wide text-slate-500 uppercase">
@@ -76,6 +105,7 @@ export function ScheduleTable({
             {rows.map((row) => {
               const isPartTime = !regularSet.has(row.currentDoctor);
               const dayLogs = logCountByDate[row.dateKey] ?? 0;
+              const dayPending = pendingRequestsByDate[row.dateKey] ?? [];
 
               const rowBg = row.isHoliday
                 ? 'bg-rose-50/60 hover:bg-rose-50'
@@ -94,9 +124,7 @@ export function ScheduleTable({
                         className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ${
                           row.isHoliday
                             ? 'bg-rose-100 text-rose-800'
-                            : row.weekdayKey === 'Sun'
-                            ? 'bg-amber-100/90 text-amber-900'
-                            : row.weekdayKey === 'Sat'
+                            : row.isWeekend
                             ? 'bg-amber-100/90 text-amber-900'
                             : 'bg-slate-100 text-slate-700'
                         }`}
@@ -137,20 +165,41 @@ export function ScheduleTable({
                     </div>
                   </td>
                   <td className="px-3 py-3 text-xs">
-                    {row.isModified ? (
-                      <div className="space-y-0.5">
-                        <span className="inline-flex items-center rounded-md bg-blue-50 px-2 py-0.5 font-medium text-blue-700 ring-1 ring-blue-200/70">
-                          เปลี่ยนจาก {row.fixedDoctor}
-                        </span>
-                        {row.override && (
-                          <div className="text-[11px] text-slate-500">
-                            โดย {row.override.updatedBy} (ว.{row.override.medicalLicense})
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <span className="text-slate-400">ตาราง Fix</span>
-                    )}
+                    <div className="space-y-1">
+                      {row.isModified ? (
+                        <div className="space-y-0.5">
+                          <span className="inline-flex items-center rounded-md bg-blue-50 px-2 py-0.5 font-medium text-blue-700 ring-1 ring-blue-200/70">
+                            เปลี่ยนจาก {row.fixedDoctor}
+                          </span>
+                          {row.override && (
+                            <div className="text-[11px] text-slate-500">
+                              โดย {row.override.updatedBy} (ว.{row.override.medicalLicense})
+                            </div>
+                          )}
+                          {row.override?.note && (
+                            <div className="max-w-xs truncate text-[11px] text-slate-500" title={row.override.note}>
+                              หมายเหตุ: {row.override.note}
+                            </div>
+                          )}
+                        </div>
+                      ) : dayPending.length === 0 ? (
+                        <span className="text-slate-400">ตาราง Fix</span>
+                      ) : null}
+
+                      {dayPending.map((req) => (
+                        <button
+                          key={req.id}
+                          type="button"
+                          onClick={onOpenPendingTab}
+                          className="inline-flex max-w-xs items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-left font-medium text-amber-900 ring-1 ring-amber-200 transition hover:bg-amber-100"
+                        >
+                          <Clock className="h-3 w-3 shrink-0 text-amber-600" />
+                          <span className="truncate">
+                            รออนุมัติ → {req.requestedDoctor} (โดย {req.editorName})
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   </td>
                   <td className="py-3 pl-3 pr-5 text-right">
                     <div className="inline-flex items-center gap-1.5">
@@ -168,10 +217,11 @@ export function ScheduleTable({
                       <button
                         type="button"
                         onClick={() => onEditRow(row)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700"
+                        disabled={isLoading}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700 disabled:opacity-50"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
-                        เปลี่ยนเวร
+                        {actionLabel}
                       </button>
                     </div>
                   </td>
@@ -183,10 +233,11 @@ export function ScheduleTable({
       </div>
 
       {/* Mobile Card Layout (Optimized for iPhone & Android) */}
-      <div className="divide-y divide-slate-100 sm:hidden">
+      <div className={`divide-y divide-slate-100 sm:hidden ${isLoading ? 'opacity-65' : ''}`}>
         {rows.map((row) => {
           const isPartTime = !regularSet.has(row.currentDoctor);
           const dayLogs = logCountByDate[row.dateKey] ?? 0;
+          const dayPending = pendingRequestsByDate[row.dateKey] ?? [];
 
           const cardBg = row.isHoliday
             ? 'bg-rose-50/70'
@@ -245,10 +296,35 @@ export function ScheduleTable({
                 </div>
 
                 {row.isModified && (
-                  <p className="mt-0.5 text-xs text-blue-700">
-                    เดิม: {row.fixedDoctor}
-                    {row.override ? ` • โดย ${row.override.updatedBy}` : ''}
-                  </p>
+                  <div className="mt-0.5 space-y-0.5">
+                    <p className="text-xs text-blue-700">
+                      เดิม: {row.fixedDoctor}
+                      {row.override ? ` • โดย ${row.override.updatedBy}` : ''}
+                    </p>
+                    {row.override?.note && (
+                      <p className="truncate text-[11px] text-slate-500">
+                        หมายเหตุ: {row.override.note}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {dayPending.length > 0 && (
+                  <div className="mt-1.5 flex flex-col items-start gap-1">
+                    {dayPending.map((req) => (
+                      <button
+                        key={req.id}
+                        type="button"
+                        onClick={onOpenPendingTab}
+                        className="inline-flex max-w-full items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-left text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200 active:scale-[0.98]"
+                      >
+                        <Clock className="h-3 w-3 shrink-0 text-amber-600" />
+                        <span className="truncate">
+                          รออนุมัติ → {req.requestedDoctor} ({req.editorName})
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
 
@@ -257,19 +333,23 @@ export function ScheduleTable({
                   <button
                     type="button"
                     onClick={() => onViewDayLog(row.dateKey)}
-                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 active:scale-95"
-                    aria-label="ดูประวัติ"
+                    className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 active:scale-95"
+                    aria-label={`ดูประวัติ (${dayLogs} รายการ)`}
                   >
                     <History className="h-4 w-4" />
+                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-bold text-white">
+                      {dayLogs}
+                    </span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onEditRow(row)}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs active:scale-95 active:bg-blue-700"
+                  disabled={isLoading}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-2xs active:scale-95 active:bg-blue-700 disabled:opacity-50"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
-                  เปลี่ยนเวร
+                  {actionLabel}
                 </button>
               </div>
             </div>

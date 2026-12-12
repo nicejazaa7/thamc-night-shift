@@ -3,10 +3,13 @@ import { DEFAULT_FIXED_RULES } from '../data/defaultRules';
 import {
   buildMonthRows,
   computeDoctorCounts,
+  extractMedicalLicenseDigits,
   getDefaultTargetMonth,
   getFixedDoctorForDate,
+  getUpfrontMonths,
   getWeekdayOccurrence,
   isValidMedicalLicense,
+  normalizeFixedRules,
 } from './scheduleEngine';
 
 describe('scheduleEngine', () => {
@@ -140,6 +143,53 @@ describe('scheduleEngine', () => {
       '2027-04-13',
       '2027-04-14',
       '2027-04-15',
+    ]);
+  });
+
+  it('extracts 5 digits cleanly when pasting prefixed license strings', () => {
+    expect(extractMedicalLicenseDigits('ว.54321')).toBe('54321');
+    expect(extractMedicalLicenseDigits('ว. 00123 (อายุรกรรม)')).toBe('00123');
+    expect(extractMedicalLicenseDigits('123456789')).toBe('12345');
+  });
+
+  it('normalizes fixed rules by trimming whitespace, syncing Tuesday rule, and rejecting blanks', () => {
+    const dirtyMatrix = JSON.parse(JSON.stringify(DEFAULT_FIXED_RULES.matrix));
+    dirtyMatrix[1].Sun = '  อัศนี  ';
+    dirtyMatrix[2].Tue = 'ชื่อเก่าที่ควรถูกซิงก์';
+    dirtyMatrix[5].Tue = 'ชื่อเก่าอีกอัน';
+
+    const okRes = normalizeFixedRules(
+      dirtyMatrix,
+      ['  พิชญุตม์พงศ์  ', 'อัศนี', 'พิชญุตม์พงศ์', ''],
+      true
+    );
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.rules.matrix[1].Sun).toBe('อัศนี');
+      expect(okRes.rules.matrix[2].Tue).toBe('กัญจน์');
+      expect(okRes.rules.matrix[5].Tue).toBe('ศุภวิทย์');
+      expect(okRes.rules.regularDoctors).not.toContain('ชื่อเก่าที่ควรถูกซิงก์');
+      expect(okRes.rules.partTimeDoctors).toEqual(['พิชญุตม์พงศ์']);
+    }
+
+    const blankMatrix = JSON.parse(JSON.stringify(DEFAULT_FIXED_RULES.matrix));
+    blankMatrix[3].Wed = '   ';
+    const failRes = normalizeFixedRules(blankMatrix, [], true);
+    expect(failRes.ok).toBe(false);
+  });
+
+  it('keeps initial Jan–May 2027 upfront pills and advances dynamically afterward', () => {
+    expect(getUpfrontMonths(new Date(2026, 11, 12))).toHaveLength(5);
+    expect(getUpfrontMonths(new Date(2026, 11, 12))[0]).toEqual({
+      year: 2027,
+      monthIndex0: 0,
+    });
+    expect(getUpfrontMonths(new Date(2027, 5, 1))).toEqual([
+      { year: 2027, monthIndex0: 5 },
+      { year: 2027, monthIndex0: 6 },
+      { year: 2027, monthIndex0: 7 },
+      { year: 2027, monthIndex0: 8 },
+      { year: 2027, monthIndex0: 9 },
     ]);
   });
 });

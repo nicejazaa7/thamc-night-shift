@@ -2,20 +2,88 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Monthly shift override documents: schedules/YYYY-MM
+    function isMaster() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Master allowlist — managed strictly in Firebase Console
+    match /admins/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Monthly shift override documents: schedules/YYYY-MM (Master write only)
     match /schedules/{monthKey} {
       allow read: if true;
-      allow create, update: if monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+      allow create, update: if isMaster()
+        && monthKey.matches('^[0-9]{4}-[0-9]{2}$')
         && request.resource.data.keys().hasAll(['monthKey', 'overrides'])
         && request.resource.data.monthKey == monthKey
         && request.resource.data.overrides is map;
       allow delete: if false;
     }
 
-    // Append-only audit log for every shift change
-    match /changeLogs/{logId} {
+    // Doctor shift-change requests: login-free create (pending only), Master-only review
+    match /shiftRequests/{requestId} {
       allow read: if true;
       allow create: if request.resource.data.keys().hasAll([
+          'monthKey',
+          'dateKey',
+          'weekday',
+          'fixedDoctor',
+          'previousDoctor',
+          'requestedDoctor',
+          'editorName',
+          'medicalLicense',
+          'status',
+          'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'monthKey',
+          'dateKey',
+          'weekday',
+          'fixedDoctor',
+          'previousDoctor',
+          'requestedDoctor',
+          'editorName',
+          'medicalLicense',
+          'note',
+          'status',
+          'createdAt'
+        ])
+        && request.resource.data.monthKey is string
+        && request.resource.data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && request.resource.data.dateKey is string
+        && request.resource.data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.weekday in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+        && request.resource.data.fixedDoctor is string
+        && request.resource.data.previousDoctor is string
+        && request.resource.data.requestedDoctor is string
+        && request.resource.data.requestedDoctor.size() > 0
+        && request.resource.data.requestedDoctor.size() <= 80
+        && request.resource.data.editorName is string
+        && request.resource.data.editorName.size() > 0
+        && request.resource.data.editorName.size() <= 80
+        && request.resource.data.medicalLicense is string
+        && request.resource.data.medicalLicense.matches('^[0-9]{5}$')
+        && (!('note' in request.resource.data)
+          || (request.resource.data.note is string && request.resource.data.note.size() <= 300))
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt is string;
+      allow update: if isMaster()
+        && resource.data.status == 'pending'
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'reviewedAt', 'reviewedBy', 'reviewNote']);
+      allow delete: if false;
+    }
+
+    // Append-only audit log for every confirmed shift change (Master write only)
+    match /changeLogs/{logId} {
+      allow read: if true;
+      allow create: if isMaster()
+        && request.resource.data.keys().hasAll([
           'monthKey',
           'dateKey',
           'weekday',
@@ -37,10 +105,21 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Optional editable fixed-rule matrix and roster
+    // Editable fixed-rule matrix and roster (Master write only, with schema checks)
     match /config/{docId} {
       allow read: if true;
-      allow create, update: if docId == 'fixedRules';
+      allow create, update: if isMaster()
+        && docId == 'fixedRules'
+        && request.resource.data.keys().hasAll([
+          'matrix',
+          'regularDoctors',
+          'partTimeDoctors',
+          'tuesdaySplitDay15'
+        ])
+        && request.resource.data.matrix is map
+        && request.resource.data.regularDoctors is list
+        && request.resource.data.partTimeDoctors is list
+        && request.resource.data.tuesdaySplitDay15 is bool;
       allow delete: if false;
     }
   }

@@ -1,0 +1,23 @@
+# Dependencies & build
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Local environment files
+.env
+.env.local
+.env.*.local
+
+# Local reference spreadsheets & PDFs (do not publish to GitHub)
+*.xlsx
+*.xls
+*.pdf
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
+.firebase/
+firebase-debug.log
+firestore-debug.log

@@ -1,0 +1,47 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Monthly shift override documents: schedules/YYYY-MM
+    match /schedules/{monthKey} {
+      allow read: if true;
+      allow create, update: if monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && request.resource.data.keys().hasAll(['monthKey', 'overrides'])
+        && request.resource.data.monthKey == monthKey
+        && request.resource.data.overrides is map;
+      allow delete: if false;
+    }
+
+    // Append-only audit log for every shift change
+    match /changeLogs/{logId} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasAll([
+          'monthKey',
+          'dateKey',
+          'weekday',
+          'previousDoctor',
+          'newDoctor',
+          'fixedDoctor',
+          'editorName',
+          'medicalLicense',
+          'createdAt'
+        ])
+        && request.resource.data.monthKey is string
+        && request.resource.data.dateKey is string
+        && request.resource.data.newDoctor is string
+        && request.resource.data.newDoctor.size() > 0
+        && request.resource.data.editorName is string
+        && request.resource.data.editorName.size() > 0
+        && request.resource.data.medicalLicense is string
+        && request.resource.data.medicalLicense.matches('^[0-9]{5}$');
+      allow update, delete: if false;
+    }
+
+    // Optional editable fixed-rule matrix and roster
+    match /config/{docId} {
+      allow read: if true;
+      allow create, update: if docId == 'fixedRules';
+      allow delete: if false;
+    }
+  }
+}

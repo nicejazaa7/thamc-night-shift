@@ -40,18 +40,57 @@ service cloud.firestore {
           'createdAt'
         ])
         && request.resource.data.keys().hasOnly([
+          'requestType',
           'monthKey',
           'dateKey',
           'weekday',
           'fixedDoctor',
           'previousDoctor',
           'requestedDoctor',
+          'swapTarget',
           'editorName',
           'medicalLicense',
           'note',
           'status',
           'createdAt'
         ])
+        && (!('requestType' in request.resource.data)
+          || request.resource.data.requestType in ['replace', 'swap'])
+        && (
+          (!('requestType' in request.resource.data) || request.resource.data.requestType == 'replace')
+            ? !('swapTarget' in request.resource.data)
+            : (
+              'swapTarget' in request.resource.data
+              && request.resource.data.swapTarget is map
+              && request.resource.data.swapTarget.keys().hasAll([
+                'monthKey',
+                'dateKey',
+                'weekday',
+                'fixedDoctor',
+                'previousDoctor',
+                'requestedDoctor'
+              ])
+              && request.resource.data.swapTarget.keys().hasOnly([
+                'monthKey',
+                'dateKey',
+                'weekday',
+                'fixedDoctor',
+                'previousDoctor',
+                'requestedDoctor'
+              ])
+              && request.resource.data.swapTarget.monthKey is string
+              && request.resource.data.swapTarget.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+              && request.resource.data.swapTarget.dateKey is string
+              && request.resource.data.swapTarget.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+              && request.resource.data.swapTarget.dateKey != request.resource.data.dateKey
+              && request.resource.data.swapTarget.weekday in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+              && request.resource.data.swapTarget.fixedDoctor is string
+              && request.resource.data.swapTarget.previousDoctor is string
+              && request.resource.data.swapTarget.requestedDoctor is string
+              && request.resource.data.swapTarget.requestedDoctor.size() > 0
+              && request.resource.data.swapTarget.requestedDoctor.size() <= 80
+            )
+        )
         && request.resource.data.monthKey is string
         && request.resource.data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
         && request.resource.data.dateKey is string

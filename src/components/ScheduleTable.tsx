@@ -1,6 +1,7 @@
-import { CalendarHeart, Clock, Edit3, History, Loader2 } from 'lucide-react';
+import { ArrowLeftRight, CalendarHeart, Clock, Edit3, History, Loader2 } from 'lucide-react';
 import { WEEKDAY_THAI_SHORT } from '../data/defaultRules';
 import type { ScheduleDayRow, ShiftChangeRequest } from '../types/schedule';
+import { formatThaiDateShort } from '../utils/scheduleEngine';
 
 interface ScheduleTableProps {
   rows: ScheduleDayRow[];
@@ -28,11 +29,24 @@ export function ScheduleTable({
   const regularSet = new Set(regularDoctors);
   const modifiedCount = rows.filter((r) => r.isModified).length;
   const holidayCount = rows.filter((r) => r.isHoliday).length;
-  const monthPendingCount = rows.reduce(
-    (sum, r) => sum + (pendingRequestsByDate[r.dateKey]?.length ?? 0),
-    0
-  );
+  const monthPendingIds = new Set<string>();
+  for (const r of rows) {
+    for (const req of pendingRequestsByDate[r.dateKey] ?? []) {
+      monthPendingIds.add(req.id);
+    }
+  }
+  const monthPendingCount = monthPendingIds.size;
   const actionLabel = isMaster ? 'เปลี่ยนเวร' : 'ขอเปลี่ยนเวร';
+
+  const formatPendingPill = (req: ShiftChangeRequest, dateKey: string) => {
+    if (req.requestType === 'swap' && req.swapTarget) {
+      if (dateKey === req.dateKey) {
+        return `รอแลกเวร → ${req.requestedDoctor} (คู่กับ ${formatThaiDateShort(req.swapTarget.dateKey)})`;
+      }
+      return `รอแลกเวร → ${req.swapTarget.requestedDoctor} (คู่กับ ${formatThaiDateShort(req.dateKey)})`;
+    }
+    return `รออนุมัติ → ${req.requestedDoctor} (โดย ${req.editorName})`;
+  };
 
   return (
     <div className="overflow-hidden rounded-2xl bg-white shadow-xs ring-1 ring-slate-200">
@@ -186,19 +200,30 @@ export function ScheduleTable({
                         <span className="text-slate-400">ตาราง Fix</span>
                       ) : null}
 
-                      {dayPending.map((req) => (
-                        <button
-                          key={req.id}
-                          type="button"
-                          onClick={onOpenPendingTab}
-                          className="inline-flex max-w-xs items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-left font-medium text-amber-900 ring-1 ring-amber-200 transition hover:bg-amber-100"
-                        >
-                          <Clock className="h-3 w-3 shrink-0 text-amber-600" />
-                          <span className="truncate">
-                            รออนุมัติ → {req.requestedDoctor} (โดย {req.editorName})
-                          </span>
-                        </button>
-                      ))}
+                      {dayPending.map((req) => {
+                        const isSwapReq = req.requestType === 'swap' && Boolean(req.swapTarget);
+                        return (
+                          <button
+                            key={req.id}
+                            type="button"
+                            onClick={onOpenPendingTab}
+                            className={`inline-flex max-w-xs items-center gap-1 rounded-md px-2 py-0.5 text-left font-medium ring-1 transition ${
+                              isSwapReq
+                                ? 'bg-violet-50 text-violet-900 ring-violet-200 hover:bg-violet-100'
+                                : 'bg-amber-50 text-amber-900 ring-amber-200 hover:bg-amber-100'
+                            }`}
+                          >
+                            {isSwapReq ? (
+                              <ArrowLeftRight className="h-3 w-3 shrink-0 text-violet-600" />
+                            ) : (
+                              <Clock className="h-3 w-3 shrink-0 text-amber-600" />
+                            )}
+                            <span className="truncate">
+                              {formatPendingPill(req, row.dateKey)}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </td>
                   <td className="py-3 pl-3 pr-5 text-right">
@@ -311,19 +336,30 @@ export function ScheduleTable({
 
                 {dayPending.length > 0 && (
                   <div className="mt-1.5 flex flex-col items-start gap-1">
-                    {dayPending.map((req) => (
-                      <button
-                        key={req.id}
-                        type="button"
-                        onClick={onOpenPendingTab}
-                        className="inline-flex max-w-full items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-left text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200 active:scale-[0.98]"
-                      >
-                        <Clock className="h-3 w-3 shrink-0 text-amber-600" />
-                        <span className="truncate">
-                          รออนุมัติ → {req.requestedDoctor} ({req.editorName})
-                        </span>
-                      </button>
-                    ))}
+                    {dayPending.map((req) => {
+                      const isSwapReq = req.requestType === 'swap' && Boolean(req.swapTarget);
+                      return (
+                        <button
+                          key={req.id}
+                          type="button"
+                          onClick={onOpenPendingTab}
+                          className={`inline-flex max-w-full items-center gap-1 rounded-lg px-2 py-1 text-left text-[11px] font-semibold ring-1 active:scale-[0.98] ${
+                            isSwapReq
+                              ? 'bg-violet-50 text-violet-900 ring-violet-200'
+                              : 'bg-amber-50 text-amber-900 ring-amber-200'
+                          }`}
+                        >
+                          {isSwapReq ? (
+                            <ArrowLeftRight className="h-3 w-3 shrink-0 text-violet-600" />
+                          ) : (
+                            <Clock className="h-3 w-3 shrink-0 text-amber-600" />
+                          )}
+                          <span className="truncate">
+                            {formatPendingPill(req, row.dateKey)}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>

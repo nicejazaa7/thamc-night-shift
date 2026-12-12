@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRight,
   CheckCircle2,
   Clock,
@@ -10,7 +11,11 @@ import {
 } from 'lucide-react';
 import { WEEKDAY_THAI } from '../data/defaultRules';
 import type { ChangeLogEntry } from '../types/schedule';
-import { formatBangkokTimestamp, formatThaiDate } from '../utils/scheduleEngine';
+import {
+  formatBangkokTimestamp,
+  formatThaiDate,
+  formatThaiDateShort,
+} from '../utils/scheduleEngine';
 
 interface ChangeLogPageProps {
   logs: ChangeLogEntry[];
@@ -42,6 +47,7 @@ export function ChangeLogPage({
         entry.editorName.toLowerCase().includes(q) ||
         entry.medicalLicense.includes(q) ||
         entry.dateKey.includes(q) ||
+        (entry.swapWithDateKey?.includes(q) ?? false) ||
         (entry.note?.toLowerCase().includes(q) ?? false) ||
         (entry.approvedBy?.toLowerCase().includes(q) ?? false)
       );
@@ -139,6 +145,12 @@ export function ChangeLogPage({
                       {isReset && (
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
                           คืนค่าตามตาราง Fix
+                        </span>
+                      )}
+                      {entry.swapWithDateKey && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700 ring-1 ring-violet-200">
+                          <ArrowLeftRight className="h-3 w-3" />
+                          แลกเวรคู่กับ {formatThaiDateShort(entry.swapWithDateKey)}
                         </span>
                       )}
                       {entry.approvedBy && (

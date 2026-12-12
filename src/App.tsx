@@ -23,15 +23,18 @@ import type {
   MasterProfile,
   ShiftChangeRequest,
   ShiftOverride,
+  SwapLegTarget,
 } from './types/schedule';
 import {
   buildMonthRows,
   formatEnMonthYear,
   formatMonthKey,
+  formatThaiDateShort,
   formatThaiMonthYear,
   getAllKnownDoctors,
   getDefaultTargetMonth,
   getUpfrontMonths,
+  indexPendingRequestsByDate,
   isBeforeMinMonth,
   shiftMonth,
 } from './utils/scheduleEngine';
@@ -215,14 +218,10 @@ export function App() {
     [shiftRequests]
   );
 
-  const pendingRequestsByDate = useMemo(() => {
-    const map: Record<string, ShiftChangeRequest[]> = {};
-    for (const req of pendingRequests) {
-      if (!map[req.dateKey]) map[req.dateKey] = [];
-      map[req.dateKey].push(req);
-    }
-    return map;
-  }, [pendingRequests]);
+  const pendingRequestsByDate = useMemo(
+    () => indexPendingRequestsByDate(pendingRequests),
+    [pendingRequests]
+  );
 
   const liveDoctorByDate = useMemo(() => {
     const map: Record<string, string> = {};
@@ -292,17 +291,67 @@ export function App() {
     }
   };
 
+  const handleSaveSwap = async (payload: {
+    firstLeg: SwapLegTarget;
+    secondLeg: SwapLegTarget;
+    editorName: string;
+    medicalLicense: string;
+    note?: string;
+  }) => {
+    const pairLabel = `${formatThaiDateShort(payload.firstLeg.dateKey)} ⇄ ${formatThaiDateShort(payload.secondLeg.dateKey)}`;
+
+    if (isMaster) {
+      await storageService.saveDirectSwap({
+        firstLeg: payload.firstLeg,
+        secondLeg: payload.secondLeg,
+        editorName: payload.editorName,
+        medicalLicense: payload.medicalLicense,
+        note: payload.note,
+      });
+      showToast(`บันทึกแลกเวร ${pairLabel} เรียบร้อย`);
+    } else {
+      await storageService.submitShiftRequest({
+        requestType: 'swap',
+        monthKey: payload.firstLeg.monthKey,
+        dateKey: payload.firstLeg.dateKey,
+        weekday: payload.firstLeg.weekday,
+        fixedDoctor: payload.firstLeg.fixedDoctor,
+        previousDoctor: payload.firstLeg.previousDoctor,
+        requestedDoctor: payload.firstLeg.requestedDoctor,
+        swapTarget: payload.secondLeg,
+        editorName: payload.editorName,
+        medicalLicense: payload.medicalLicense,
+        note: payload.note,
+      });
+      showToast(`ส่งคำขอแลกเวร ${pairLabel} แล้ว (รอ Master อนุมัติ)`);
+    }
+  };
+
   const reviewerLabel =
     masterProfile?.name || masterProfile?.email || 'Master';
 
   const handleApproveRequest = async (req: ShiftChangeRequest) => {
     await storageService.approveShiftRequest(req.id, reviewerLabel);
-    showToast(`อนุมัติเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} เป็น ${req.requestedDoctor} เรียบร้อย`);
+    if (req.requestType === 'swap' && req.swapTarget) {
+      showToast(
+        `อนุมัติแลกเวร ${formatThaiDateShort(req.dateKey)} ⇄ ${formatThaiDateShort(req.swapTarget.dateKey)} เรียบร้อย`
+      );
+    } else {
+      showToast(
+        `อนุมัติเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} เป็น ${req.requestedDoctor} เรียบร้อย`
+      );
+    }
   };
 
   const handleRejectRequest = async (req: ShiftChangeRequest, reason?: string) => {
     await storageService.rejectShiftRequest(req.id, reviewerLabel, reason);
-    showToast(`ปฏิเสธคำขอเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} แล้ว`);
+    if (req.requestType === 'swap' && req.swapTarget) {
+      showToast(
+        `ปฏิเสธคำขอแลกเวร ${formatThaiDateShort(req.dateKey)} ⇄ ${formatThaiDateShort(req.swapTarget.dateKey)} แล้ว`
+      );
+    } else {
+      showToast(`ปฏิเสธคำขอเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} แล้ว`);
+    }
   };
 
   const handleExportExcel = async () => {
@@ -617,11 +666,13 @@ export function App() {
       {/* Edit / Request Shift Modal */}
       <EditShiftModal
         row={editingRow}
+        currentYear={year}
+        currentMonthIndex0={monthIndex0}
+        currentMonthRows={rows}
+        rules={rules}
         isMaster={isMaster}
         masterProfile={masterProfile}
-        pendingRequests={
-          editingRow ? pendingRequestsByDate[editingRow.dateKey] ?? [] : []
-        }
+        allPendingRequestsByDate={pendingRequestsByDate}
         regularDoctors={knownDoctors.regular}
         partTimeDoctors={knownDoctors.partTime}
         onClose={() => setEditingDateKey(null)}
@@ -629,7 +680,8 @@ export function App() {
           setEditingDateKey(null);
           setActiveTab('requests');
         }}
-        onSave={handleSaveShift}
+        onSaveReplace={handleSaveShift}
+        onSaveSwap={handleSaveSwap}
       />
 
       {/* Master Authentication Modal */}

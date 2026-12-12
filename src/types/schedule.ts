@@ -36,19 +36,32 @@ export interface ChangeLogEntry {
   note?: string;
   approvedBy?: string;
   requestId?: string;
+  swapWithDateKey?: string; // "YYYY-MM-DD" when part of a swap
   createdAt: string; // ISO timestamp
 }
 
 export type ShiftRequestStatus = 'pending' | 'approved' | 'rejected';
+export type ShiftRequestType = 'replace' | 'swap';
 
-export interface ShiftChangeRequest {
-  id: string;
+export interface SwapLegTarget {
   monthKey: string; // "YYYY-MM"
   dateKey: string; // "YYYY-MM-DD"
   weekday: WeekdayKey;
   fixedDoctor: string;
   previousDoctor: string;
   requestedDoctor: string;
+}
+
+export interface ShiftChangeRequest {
+  id: string;
+  requestType?: ShiftRequestType;
+  monthKey: string; // "YYYY-MM"
+  dateKey: string; // "YYYY-MM-DD"
+  weekday: WeekdayKey;
+  fixedDoctor: string;
+  previousDoctor: string;
+  requestedDoctor: string;
+  swapTarget?: SwapLegTarget;
   editorName: string;
   medicalLicense: string;
   note?: string;
@@ -60,12 +73,22 @@ export interface ShiftChangeRequest {
 }
 
 export interface CreateShiftRequestInput {
+  requestType?: ShiftRequestType;
   monthKey: string;
   dateKey: string;
   weekday: WeekdayKey;
   fixedDoctor: string;
   previousDoctor: string;
   requestedDoctor: string;
+  swapTarget?: SwapLegTarget;
+  editorName: string;
+  medicalLicense: string;
+  note?: string;
+}
+
+export interface SaveDirectSwapInput {
+  firstLeg: SwapLegTarget;
+  secondLeg: SwapLegTarget;
   editorName: string;
   medicalLicense: string;
   note?: string;

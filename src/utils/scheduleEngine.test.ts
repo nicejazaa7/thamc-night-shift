@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_FIXED_RULES } from '../data/defaultRules';
 import {
   buildMonthRows,
+  buildNormalizedSwapPair,
   computeDoctorCounts,
   extractMedicalLicenseDigits,
   getDefaultTargetMonth,
@@ -9,6 +10,7 @@ import {
   getUpfrontMonths,
   getWeekdayOccurrence,
   groupPendingRequestsByDate,
+  indexPendingRequestsByDate,
   isValidMedicalLicense,
   normalizeFixedRules,
 } from './scheduleEngine';
@@ -259,5 +261,83 @@ describe('scheduleEngine', () => {
       'req-earlier',
       'req-later',
     ]);
+  });
+
+  it('normalizes same-month and cross-month swap pairs with earlier date first and rejects invalid pairs', () => {
+    const janRows = buildMonthRows(2027, 0, DEFAULT_FIXED_RULES, {});
+    const febRows = buildMonthRows(2027, 1, DEFAULT_FIXED_RULES, {});
+    const jan1 = janRows[0]; // Fri: โชติวัฒน์
+    const jan16 = janRows[15]; // Sat: กีรติ
+    const feb2 = febRows[1]; // Tue: กัญจน์
+
+    // Passing later date first still puts earlier date as firstLeg
+    const sameMonth = buildNormalizedSwapPair(jan16, jan1);
+    expect(sameMonth.ok).toBe(true);
+    if (sameMonth.ok) {
+      expect(sameMonth.firstLeg.dateKey).toBe('2027-01-01');
+      expect(sameMonth.firstLeg.requestedDoctor).toBe(jan16.currentDoctor);
+      expect(sameMonth.secondLeg.dateKey).toBe('2027-01-16');
+      expect(sameMonth.secondLeg.requestedDoctor).toBe(jan1.currentDoctor);
+    }
+
+    // Cross-month swap
+    const crossMonth = buildNormalizedSwapPair(feb2, jan16);
+    expect(crossMonth.ok).toBe(true);
+    if (crossMonth.ok) {
+      expect(crossMonth.firstLeg.monthKey).toBe('2027-01');
+      expect(crossMonth.secondLeg.monthKey).toBe('2027-02');
+    }
+
+    // Same date rejected
+    expect(buildNormalizedSwapPair(jan1, jan1).ok).toBe(false);
+
+    // Same doctor rejected (Jan 3 Sun = อัศนี, Jan 10 Sun = อัศนี)
+    const jan3 = janRows[2];
+    const jan10 = janRows[9];
+    expect(buildNormalizedSwapPair(jan3, jan10).ok).toBe(false);
+  });
+
+  it('indexes pending swap requests onto both involved dates', () => {
+    const indexed = indexPendingRequestsByDate([
+      {
+        id: 'swap-1',
+        requestType: 'swap',
+        monthKey: '2027-01',
+        dateKey: '2027-01-01',
+        weekday: 'Fri',
+        fixedDoctor: 'โชติวัฒน์',
+        previousDoctor: 'โชติวัฒน์',
+        requestedDoctor: 'กีรติ',
+        swapTarget: {
+          monthKey: '2027-01',
+          dateKey: '2027-01-16',
+          weekday: 'Sat',
+          fixedDoctor: 'กีรติ',
+          previousDoctor: 'กีรติ',
+          requestedDoctor: 'โชติวัฒน์',
+        },
+        editorName: 'โชติวัฒน์',
+        medicalLicense: '12345',
+        status: 'pending',
+        createdAt: '2026-12-12T16:00:00.000Z',
+      },
+      {
+        id: 'rep-16',
+        requestType: 'replace',
+        monthKey: '2027-01',
+        dateKey: '2027-01-16',
+        weekday: 'Sat',
+        fixedDoctor: 'กีรติ',
+        previousDoctor: 'กีรติ',
+        requestedDoctor: 'พิชญุตม์พงศ์',
+        editorName: 'กีรติ',
+        medicalLicense: '54321',
+        status: 'pending',
+        createdAt: '2026-12-12T16:05:00.000Z',
+      },
+    ]);
+
+    expect(indexed['2027-01-01']?.map((r) => r.id)).toEqual(['swap-1']);
+    expect(indexed['2027-01-16']?.map((r) => r.id)).toEqual(['swap-1', 'rep-16']);
   });
 });

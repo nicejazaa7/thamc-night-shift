@@ -3,6 +3,7 @@ import {
   MIN_YEAR,
   PUBLIC_HOLIDAYS,
   THAI_MONTH_NAMES,
+  THAI_MONTH_SHORT,
   EN_MONTH_NAMES,
   UPFRONT_MONTHS,
   WEEKDAY_FULL_EN,
@@ -17,6 +18,7 @@ import type {
   ScheduleDayRow,
   ShiftChangeRequest,
   ShiftOverride,
+  SwapLegTarget,
   WeekdayKey,
 } from '../types/schedule';
 
@@ -297,6 +299,83 @@ export function formatEnMonthYear(year: number, monthIndex0: number): string {
 export function formatThaiDate(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   return `${d} ${THAI_MONTH_NAMES[m - 1]} ${y + 543}`;
+}
+
+export function formatThaiDateShort(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const shortYear = String(y + 543).slice(-2);
+  return `${d} ${THAI_MONTH_SHORT[m - 1]} ${shortYear}`;
+}
+
+export type NormalizedSwapPairResult =
+  | { ok: true; firstLeg: SwapLegTarget; secondLeg: SwapLegTarget }
+  | { ok: false; error: string };
+
+/**
+ * Normalizes a 2-date shift swap so the chronologically earlier date is always
+ * firstLeg and the later date is secondLeg, ensuring consistent 1–31 ordering.
+ */
+export function buildNormalizedSwapPair(
+  rowA: ScheduleDayRow,
+  rowB: ScheduleDayRow
+): NormalizedSwapPairResult {
+  if (rowA.dateKey === rowB.dateKey) {
+    return { ok: false, error: 'ไม่สามารถแลกเวรวันเดียวกันได้ กรุณาเลือกวันอื่น' };
+  }
+  const docA = rowA.currentDoctor.trim();
+  const docB = rowB.currentDoctor.trim();
+  if (!docA || !docB || docA === docB) {
+    return {
+      ok: false,
+      error: 'ทั้งสองวันเป็นแพทย์คนเดียวกันอยู่แล้ว กรุณาเลือกวันของแพทย์ท่านอื่น',
+    };
+  }
+
+  const [earlier, later] =
+    rowA.dateKey < rowB.dateKey ? [rowA, rowB] : [rowB, rowA];
+
+  const firstLeg: SwapLegTarget = {
+    monthKey: earlier.dateKey.slice(0, 7),
+    dateKey: earlier.dateKey,
+    weekday: earlier.weekdayKey,
+    fixedDoctor: earlier.fixedDoctor,
+    previousDoctor: earlier.currentDoctor,
+    requestedDoctor: later.currentDoctor,
+  };
+
+  const secondLeg: SwapLegTarget = {
+    monthKey: later.dateKey.slice(0, 7),
+    dateKey: later.dateKey,
+    weekday: later.weekdayKey,
+    fixedDoctor: later.fixedDoctor,
+    previousDoctor: later.currentDoctor,
+    requestedDoctor: earlier.currentDoctor,
+  };
+
+  return { ok: true, firstLeg, secondLeg };
+}
+
+/**
+ * Indexes pending requests by every date they touch (both primary dateKey and
+ * swapTarget.dateKey for swap requests) so schedule badges and conflict checks
+ * stay accurate across both dates.
+ */
+export function indexPendingRequestsByDate(
+  requests: ShiftChangeRequest[]
+): Record<string, ShiftChangeRequest[]> {
+  const map: Record<string, ShiftChangeRequest[]> = {};
+  for (const req of requests) {
+    if (req.status !== 'pending') continue;
+    if (!map[req.dateKey]) map[req.dateKey] = [];
+    map[req.dateKey].push(req);
+
+    if (req.requestType === 'swap' && req.swapTarget && req.swapTarget.dateKey !== req.dateKey) {
+      const targetKey = req.swapTarget.dateKey;
+      if (!map[targetKey]) map[targetKey] = [];
+      map[targetKey].push(req);
+    }
+  }
+  return map;
 }
 
 export interface DateRequestGroup {

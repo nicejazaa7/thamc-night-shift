@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -17,7 +18,9 @@ import type { ShiftChangeRequest } from '../types/schedule';
 import {
   formatBangkokTimestamp,
   formatThaiDate,
+  formatThaiDateShort,
   groupPendingRequestsByDate,
+  indexPendingRequestsByDate,
 } from '../utils/scheduleEngine';
 
 interface PendingRequestsTabProps {
@@ -46,6 +49,11 @@ export function PendingRequestsTab({
   const pendingList = useMemo(
     () => requests.filter((r) => r.status === 'pending'),
     [requests]
+  );
+
+  const pendingByAnyDate = useMemo(
+    () => indexPendingRequestsByDate(pendingList),
+    [pendingList]
   );
 
   const pendingDateGroups = useMemo(
@@ -98,16 +106,51 @@ export function PendingRequestsTab({
     options?: {
       groupedMultiple?: boolean;
       orderInDay?: number;
+      groupDateKey?: string;
     }
   ) => {
     const isBusy = busyId === entry.id;
     const isRejectOpen = rejectingId === entry.id;
-    const liveDoctor = liveDoctorByDate[entry.dateKey];
-    const hasDrifted =
-      entry.status === 'pending' &&
-      Boolean(liveDoctor) &&
-      liveDoctor !== entry.previousDoctor;
+    const isSwap = entry.requestType === 'swap' && Boolean(entry.swapTarget);
     const groupedMultiple = options?.groupedMultiple ?? false;
+
+    // Detect live schedule drift on either leg
+    const driftedNotes: string[] = [];
+    if (entry.status === 'pending') {
+      const liveFirst = liveDoctorByDate[entry.dateKey];
+      if (liveFirst && liveFirst !== entry.previousDoctor) {
+        driftedNotes.push(
+          `${formatThaiDateShort(entry.dateKey)} ปัจจุบันเปลี่ยนเป็น ${liveFirst} แล้ว`
+        );
+      }
+      if (isSwap && entry.swapTarget) {
+        const liveSecond = liveDoctorByDate[entry.swapTarget.dateKey];
+        if (liveSecond && liveSecond !== entry.swapTarget.previousDoctor) {
+          driftedNotes.push(
+            `${formatThaiDateShort(entry.swapTarget.dateKey)} ปัจจุบันเปลี่ยนเป็น ${liveSecond} แล้ว`
+          );
+        }
+      }
+    }
+
+    // Detect cross-date pending overlaps (e.g. second leg of a swap overlaps another request)
+    const crossDateOverlaps: { dateKey: string; count: number }[] = [];
+    if (entry.status === 'pending') {
+      const legsToCheck =
+        isSwap && entry.swapTarget
+          ? [entry.dateKey, entry.swapTarget.dateKey]
+          : [entry.dateKey];
+
+      for (const dKey of legsToCheck) {
+        const count = pendingByAnyDate[dKey]?.length ?? 0;
+        // Skip warning for primary date when already inside a multi-request group for that exact date
+        const alreadyShownByGroupHeader =
+          groupedMultiple && options?.groupDateKey === dKey;
+        if (count > 1 && !alreadyShownByGroupHeader) {
+          crossDateOverlaps.push({ dateKey: dKey, count });
+        }
+      }
+    }
 
     return (
       <div
@@ -119,12 +162,25 @@ export function PendingRequestsTab({
         }`}
       >
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              {!groupedMultiple && (
-                <span className="rounded-lg bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">
-                  วัน{WEEKDAY_THAI[entry.weekday]} {formatThaiDate(entry.dateKey)}
-                </span>
+              {isSwap && entry.swapTarget ? (
+                <>
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-0.5 text-xs font-semibold text-white">
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    แลกเวร
+                  </span>
+                  <span className="rounded-lg bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">
+                    {formatThaiDateShort(entry.dateKey)} ⇄{' '}
+                    {formatThaiDateShort(entry.swapTarget.dateKey)}
+                  </span>
+                </>
+              ) : (
+                !groupedMultiple && (
+                  <span className="rounded-lg bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">
+                    วัน{WEEKDAY_THAI[entry.weekday]} {formatThaiDate(entry.dateKey)}
+                  </span>
+                )
               )}
 
               {groupedMultiple && options?.orderInDay !== undefined && (
@@ -154,27 +210,76 @@ export function PendingRequestsTab({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="font-medium text-slate-500 line-through">
-                {entry.previousDoctor}
-              </span>
-              <ArrowRight className="h-4 w-4 shrink-0 text-blue-500" />
-              <span className="font-bold text-slate-900">
-                {entry.requestedDoctor}
-              </span>
-              {entry.requestedDoctor === entry.fixedDoctor && (
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                  คืนค่าตาราง Fix
+            {/* Paired Swap Details vs Single-Day Replace Details */}
+            {isSwap && entry.swapTarget ? (
+              <div className="space-y-1.5 rounded-xl bg-violet-50/70 p-2.5 text-xs ring-1 ring-violet-200/80 sm:text-sm">
+                {[
+                  {
+                    dateKey: entry.dateKey,
+                    weekday: entry.weekday,
+                    previousDoctor: entry.previousDoctor,
+                    requestedDoctor: entry.requestedDoctor,
+                  },
+                  {
+                    dateKey: entry.swapTarget.dateKey,
+                    weekday: entry.swapTarget.weekday,
+                    previousDoctor: entry.swapTarget.previousDoctor,
+                    requestedDoctor: entry.swapTarget.requestedDoctor,
+                  },
+                ].map((leg) => (
+                  <div
+                    key={leg.dateKey}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-1.5 ring-1 ring-violet-100"
+                  >
+                    <span className="text-xs font-semibold text-slate-700">
+                      วัน{WEEKDAY_THAI[leg.weekday]} {formatThaiDate(leg.dateKey)}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-sm">
+                      <span className="font-medium text-slate-500 line-through">
+                        {leg.previousDoctor}
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-violet-600" />
+                      <span className="font-bold text-slate-900">
+                        {leg.requestedDoctor}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-medium text-slate-500 line-through">
+                  {entry.previousDoctor}
                 </span>
-              )}
-            </div>
+                <ArrowRight className="h-4 w-4 shrink-0 text-blue-500" />
+                <span className="font-bold text-slate-900">
+                  {entry.requestedDoctor}
+                </span>
+                {entry.requestedDoctor === entry.fixedDoctor && (
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                    คืนค่าตาราง Fix
+                  </span>
+                )}
+              </div>
+            )}
 
-            {hasDrifted && (
+            {crossDateOverlaps.map((ov) => (
+              <div
+                key={ov.dateKey}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 ring-1 ring-rose-200"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                <span>
+                  วันที่ {formatThaiDateShort(ov.dateKey)} มีคำขอรออนุมัติซ้ำ {ov.count}{' '}
+                  รายการ กรุณาตรวจสอบก่อนอนุมัติ
+                </span>
+              </div>
+            ))}
+
+            {driftedNotes.length > 0 && (
               <div className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                <span>
-                  เวรปัจจุบันถูกเปลี่ยนเป็น <strong>{liveDoctor}</strong> แล้วตั้งแต่ส่งคำขอ
-                </span>
+                <span>{driftedNotes.join(' • ')}</span>
               </div>
             )}
 
@@ -223,7 +328,11 @@ export function PendingRequestsTab({
                   className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-50 sm:flex-none"
                 >
                   <Check className="h-4 w-4" />
-                  {isBusy ? 'กำลังอนุมัติ...' : 'อนุมัติและอัปเดตตาราง'}
+                  {isBusy
+                    ? 'กำลังอนุมัติ...'
+                    : isSwap
+                    ? 'อนุมัติแลกเวร'
+                    : 'อนุมัติและอัปเดตตาราง'}
                 </button>
                 <button
                   type="button"
@@ -360,7 +469,7 @@ export function PendingRequestsTab({
                 ไม่มีคำขอเปลี่ยนเวรที่รออนุมัติ
               </p>
               <p className="mt-1 text-xs text-slate-400">
-                เมื่อแพทย์ส่งคำขอเปลี่ยนเวรจากหน้าตาราง รายการจะมาแสดงที่นี่ให้ Master ตรวจสอบ
+                เมื่อแพทย์ส่งคำขอเปลี่ยนเวรหรือแลกเวร รายการจะมาแสดงที่นี่ให้ Master ตรวจสอบ
               </p>
             </div>
           ) : (
@@ -370,7 +479,6 @@ export function PendingRequestsTab({
                   return renderRequestItem(group.requests[0]);
                 }
 
-                // Multiple competing requests on the exact same date grouped together
                 return (
                   <div
                     key={group.dateKey}
@@ -396,6 +504,7 @@ export function PendingRequestsTab({
                         renderRequestItem(req, {
                           groupedMultiple: true,
                           orderInDay: idx + 1,
+                          groupDateKey: group.dateKey,
                         })
                       )}
                     </div>

@@ -2,37 +2,65 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeftRight,
+  ArrowRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
+  Loader2,
   RotateCcw,
   Send,
   ShieldCheck,
   UserCheck,
   X,
 } from 'lucide-react';
+import { WEEKDAY_THAI_SHORT } from '../data/defaultRules';
 import type {
+  FixedRulesConfig,
   MasterProfile,
   ScheduleDayRow,
   ShiftChangeRequest,
+  ShiftOverride,
+  SwapLegTarget,
 } from '../types/schedule';
+import { storageService } from '../services/storageService';
 import {
+  buildMonthRows,
+  buildNormalizedSwapPair,
   extractMedicalLicenseDigits,
   formatBangkokTimestamp,
+  formatMonthKey,
   formatThaiDate,
+  formatThaiDateShort,
+  formatThaiMonthYear,
+  isBeforeMinMonth,
   isValidMedicalLicense,
+  shiftMonth,
 } from '../utils/scheduleEngine';
 
 interface EditShiftModalProps {
   row: ScheduleDayRow | null;
+  currentYear: number;
+  currentMonthIndex0: number;
+  currentMonthRows: ScheduleDayRow[];
+  rules: FixedRulesConfig;
   isMaster: boolean;
   masterProfile: MasterProfile | null;
-  pendingRequests: ShiftChangeRequest[];
+  allPendingRequestsByDate: Record<string, ShiftChangeRequest[]>;
   regularDoctors: string[];
   partTimeDoctors: string[];
   onClose: () => void;
   onOpenPendingTab: () => void;
-  onSave: (payload: {
+  onSaveReplace: (payload: {
     newDoctor: string;
+    editorName: string;
+    medicalLicense: string;
+    note?: string;
+  }) => Promise<void>;
+  onSaveSwap: (payload: {
+    firstLeg: SwapLegTarget;
+    secondLeg: SwapLegTarget;
     editorName: string;
     medicalLicense: string;
     note?: string;
@@ -153,15 +181,21 @@ function DoctorChipPicker({
 
 export function EditShiftModal({
   row,
+  currentYear,
+  currentMonthIndex0,
+  currentMonthRows,
+  rules,
   isMaster,
   masterProfile,
-  pendingRequests,
+  allPendingRequestsByDate,
   regularDoctors,
   partTimeDoctors,
   onClose,
   onOpenPendingTab,
-  onSave,
+  onSaveReplace,
+  onSaveSwap,
 }: EditShiftModalProps) {
+  const [mode, setMode] = useState<'replace' | 'swap'>('replace');
   const [newDoctor, setNewDoctor] = useState('');
   const [editorName, setEditorName] = useState('');
   const [medicalLicense, setMedicalLicense] = useState('');
@@ -170,20 +204,36 @@ export function EditShiftModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // Swap partner picker state
+  const [swapYear, setSwapYear] = useState(currentYear);
+  const [swapMonthIndex0, setSwapMonthIndex0] = useState(currentMonthIndex0);
+  const [swapDoctorFilter, setSwapDoctorFilter] = useState<string>('ALL');
+  const [selectedSwapRow, setSelectedSwapRow] = useState<ScheduleDayRow | null>(null);
+  const [otherMonthOverrides, setOtherMonthOverrides] = useState<
+    Record<string, Record<string, ShiftOverride>>
+  >({});
+  const [loadingSwapMonth, setLoadingSwapMonth] = useState(false);
+
   const openedDoctorRef = useRef<string | null>(null);
   const rowDateKey = row?.dateKey ?? null;
-  const pendingCount = pendingRequests.length;
+  const activeMonthKey = formatMonthKey(currentYear, currentMonthIndex0);
+  const swapMonthKey = formatMonthKey(swapYear, swapMonthIndex0);
 
-  // Reset form only when opening a different date (not on live Firestore updates to the same row)
+  // Reset form only when opening a different date
   useEffect(() => {
     if (rowDateKey && row) {
       openedDoctorRef.current = row.currentDoctor;
+      setMode('replace');
       setNewDoctor('');
       setEditorName(isMaster && masterProfile?.name ? masterProfile.name : '');
       setMedicalLicense(
         isMaster && masterProfile?.medicalLicense ? masterProfile.medicalLicense : ''
       );
       setNote('');
+      setSwapYear(currentYear);
+      setSwapMonthIndex0(currentMonthIndex0);
+      setSwapDoctorFilter('ALL');
+      setSelectedSwapRow(null);
       setAcknowledgedConflict(false);
       setError(null);
       setSaving(false);
@@ -193,10 +243,108 @@ export function EditShiftModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowDateKey, isMaster]);
 
-  // If a new pending request arrives while modal is open, require fresh acknowledgement
+  // Fetch overrides on demand when picking a swap partner from another month
+  useEffect(() => {
+    if (!rowDateKey || mode !== 'swap') return;
+    if (swapMonthKey === activeMonthKey) {
+      setLoadingSwapMonth(false);
+      return;
+    }
+    if (otherMonthOverrides[swapMonthKey]) {
+      setLoadingSwapMonth(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingSwapMonth(true);
+    storageService
+      .getMonthOverrides(swapMonthKey)
+      .then((data) => {
+        if (cancelled) return;
+        setOtherMonthOverrides((prev) => ({ ...prev, [swapMonthKey]: data }));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error
+            ? `ไม่สามารถโหลดตารางเดือนที่เลือกได้: ${err.message}`
+            : 'ไม่สามารถโหลดตารางเดือนที่เลือกได้'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSwapMonth(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rowDateKey, mode, swapMonthKey, activeMonthKey, otherMonthOverrides]);
+
+  const swapMonthRows = useMemo(() => {
+    if (swapMonthKey === activeMonthKey) return currentMonthRows;
+    return buildMonthRows(
+      swapYear,
+      swapMonthIndex0,
+      rules,
+      otherMonthOverrides[swapMonthKey] ?? {}
+    );
+  }, [
+    swapMonthKey,
+    activeMonthKey,
+    currentMonthRows,
+    swapYear,
+    swapMonthIndex0,
+    rules,
+    otherMonthOverrides,
+  ]);
+
+  const eligibleSwapRows = useMemo(() => {
+    if (!row) return [];
+    return swapMonthRows.filter(
+      (candidate) =>
+        candidate.dateKey !== row.dateKey &&
+        candidate.currentDoctor.trim() !== row.currentDoctor.trim()
+    );
+  }, [swapMonthRows, row]);
+
+  const swapFilterDoctors = useMemo(() => {
+    const set = new Set<string>();
+    for (const candidate of eligibleSwapRows) {
+      if (candidate.currentDoctor.trim()) set.add(candidate.currentDoctor.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [eligibleSwapRows]);
+
+  const visibleSwapRows = useMemo(() => {
+    if (swapDoctorFilter === 'ALL') return eligibleSwapRows;
+    return eligibleSwapRows.filter((r) => r.currentDoctor === swapDoctorFilter);
+  }, [eligibleSwapRows, swapDoctorFilter]);
+
+  // Combine pending requests from source date AND chosen swap partner date
+  const conflictingPendingRequests = useMemo(() => {
+    if (!row) return [];
+    const seen = new Set<string>();
+    const list: ShiftChangeRequest[] = [];
+    const keys = [row.dateKey];
+    if (mode === 'swap' && selectedSwapRow) {
+      keys.push(selectedSwapRow.dateKey);
+    }
+    for (const key of keys) {
+      for (const req of allPendingRequestsByDate[key] ?? []) {
+        if (!seen.has(req.id)) {
+          seen.add(req.id);
+          list.push(req);
+        }
+      }
+    }
+    return list;
+  }, [row, mode, selectedSwapRow, allPendingRequestsByDate]);
+
+  const conflictSignature = conflictingPendingRequests.map((r) => r.id).join(',');
+
   useEffect(() => {
     setAcknowledgedConflict(false);
-  }, [pendingCount]);
+  }, [conflictSignature]);
 
   // Prevent background scroll + support Escape key dismissal
   useEffect(() => {
@@ -221,10 +369,29 @@ export function EditShiftModal({
   const trimmedDoctor = newDoctor.trim();
   const isUnchanged = trimmedDoctor === row.currentDoctor;
   const licenseValid = isValidMedicalLicense(medicalLicense);
-  const hasPendingConflict = pendingRequests.length > 0;
+  const hasPendingConflict = conflictingPendingRequests.length > 0;
   const liveDoctorChanged =
     openedDoctorRef.current !== null &&
     openedDoctorRef.current !== row.currentDoctor;
+
+  const swapPairResult =
+    mode === 'swap' && selectedSwapRow
+      ? buildNormalizedSwapPair(row, selectedSwapRow)
+      : null;
+
+  const prevSwapTarget = shiftMonth(swapYear, swapMonthIndex0, -1);
+  const canStepPrevSwap = !isBeforeMinMonth(
+    prevSwapTarget.year,
+    prevSwapTarget.monthIndex0
+  );
+
+  const handleStepSwapMonth = (delta: number) => {
+    const next = shiftMonth(swapYear, swapMonthIndex0, delta);
+    if (isBeforeMinMonth(next.year, next.monthIndex0)) return;
+    setSwapYear(next.year);
+    setSwapMonthIndex0(next.monthIndex0);
+    setSwapDoctorFilter('ALL');
+  };
 
   const handleLicenseChange = (val: string) => {
     setMedicalLicense(extractMedicalLicenseDigits(val));
@@ -234,14 +401,26 @@ export function EditShiftModal({
     e.preventDefault();
     setError(null);
 
-    if (!trimmedDoctor) {
-      setError('กรุณาระบุชื่อแพทย์ผู้อยู่เวรคนใหม่');
-      return;
+    if (mode === 'replace') {
+      if (!trimmedDoctor) {
+        setError('กรุณาระบุชื่อแพทย์ผู้อยู่เวรคนใหม่');
+        return;
+      }
+      if (isUnchanged) {
+        setError('ชื่อแพทย์ยังเหมือนเดิมในตาราง กรุณาเลือกหรือพิมพ์ชื่อแพทย์คนใหม่');
+        return;
+      }
+    } else {
+      if (!selectedSwapRow) {
+        setError('กรุณาเลือกวันที่ต้องการแลกเวรด้วย');
+        return;
+      }
+      if (!swapPairResult || !swapPairResult.ok) {
+        setError(swapPairResult?.error ?? 'ไม่สามารถจับคู่แลกเวรวันที่เลือกได้');
+        return;
+      }
     }
-    if (isUnchanged) {
-      setError('ชื่อแพทย์ยังเหมือนเดิมในตาราง กรุณาเลือกหรือพิมพ์ชื่อแพทย์คนใหม่');
-      return;
-    }
+
     if (!editorName.trim()) {
       setError('กรุณาระบุชื่อผู้ทำรายการ');
       return;
@@ -251,18 +430,28 @@ export function EditShiftModal({
       return;
     }
     if (!isMaster && hasPendingConflict && !acknowledgedConflict) {
-      setError('กรุณาติ๊กยืนยันรับทราบว่าวันนี้มีคำขอที่รออนุมัติอยู่แล้วก่อนส่งคำขอ');
+      setError('กรุณาติ๊กยืนยันรับทราบว่ามีคำขอที่รออนุมัติอยู่แล้วก่อนส่งคำขอ');
       return;
     }
 
     try {
       setSaving(true);
-      await onSave({
-        newDoctor: trimmedDoctor,
-        editorName: editorName.trim(),
-        medicalLicense: medicalLicense.trim(),
-        note: note.trim() || undefined,
-      });
+      if (mode === 'replace') {
+        await onSaveReplace({
+          newDoctor: trimmedDoctor,
+          editorName: editorName.trim(),
+          medicalLicense: medicalLicense.trim(),
+          note: note.trim() || undefined,
+        });
+      } else if (swapPairResult && swapPairResult.ok) {
+        await onSaveSwap({
+          firstLeg: swapPairResult.firstLeg,
+          secondLeg: swapPairResult.secondLeg,
+          editorName: editorName.trim(),
+          medicalLicense: medicalLicense.trim(),
+          note: note.trim() || undefined,
+        });
+      }
       onClose();
     } catch (err) {
       setError(
@@ -273,17 +462,23 @@ export function EditShiftModal({
     }
   };
 
-  const validationHint = !trimmedDoctor
-    ? null
-    : isUnchanged
-    ? 'ชื่อแพทย์นี้ตรงกับแพทย์ปัจจุบันในตารางแล้ว'
-    : !editorName.trim()
-    ? 'กรุณาระบุชื่อผู้ทำรายการด้านล่าง'
-    : !licenseValid
-    ? `กรุณากรอกเลขที่ใบประกอบวิชาชีพให้ครบ 5 หลัก (${medicalLicense.length}/5)`
-    : !isMaster && hasPendingConflict && !acknowledgedConflict
-    ? 'กรุณาติ๊กยืนยันรับทราบคำขอที่รออนุมัติอยู่ด้านบนก่อนส่งคำขอ'
-    : null;
+  const step1Complete =
+    mode === 'replace'
+      ? Boolean(trimmedDoctor) && !isUnchanged
+      : Boolean(swapPairResult?.ok);
+
+  const validationHint =
+    mode === 'replace' && trimmedDoctor && isUnchanged
+      ? 'ชื่อแพทย์นี้ตรงกับแพทย์ปัจจุบันในตารางแล้ว'
+      : mode === 'swap' && !selectedSwapRow
+      ? 'กรุณาเลือกวันที่ต้องการแลกเวรด้านบน'
+      : step1Complete && !editorName.trim()
+      ? 'กรุณาระบุชื่อผู้ทำรายการด้านล่าง'
+      : step1Complete && !licenseValid
+      ? `กรุณากรอกเลขที่ใบประกอบวิชาชีพให้ครบ 5 หลัก (${medicalLicense.length}/5)`
+      : step1Complete && !isMaster && hasPendingConflict && !acknowledgedConflict
+      ? 'กรุณาติ๊กยืนยันรับทราบคำขอที่รออนุมัติอยู่ด้านบนก่อนส่งคำขอ'
+      : null;
 
   return (
     <div
@@ -301,7 +496,13 @@ export function EditShiftModal({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="edit-shift-title" className="text-lg font-bold text-slate-900">
-                {isMaster ? 'เปลี่ยนเวรแพทย์ (Master)' : 'ส่งคำขอเปลี่ยนเวร'}
+                {mode === 'swap'
+                  ? isMaster
+                    ? 'แลกเวรแพทย์ (Master)'
+                    : 'ส่งคำขอแลกเวร'
+                  : isMaster
+                  ? 'เปลี่ยนเวรแพทย์ (Master)'
+                  : 'ส่งคำขอเปลี่ยนเวร'}
               </h2>
               {row.isHoliday && (
                 <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white">
@@ -336,11 +537,49 @@ export function EditShiftModal({
           onSubmit={handleSubmit}
           className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6"
         >
+          {/* Mode Toggle: Replace vs Swap */}
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('replace');
+                setError(null);
+              }}
+              className={`min-h-[42px] rounded-lg px-2 py-2 text-xs font-semibold transition sm:text-sm ${
+                mode === 'replace'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              เปลี่ยนเวร / อยู่แทน
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('swap');
+                setError(null);
+              }}
+              className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold transition sm:text-sm ${
+                mode === 'swap'
+                  ? 'bg-violet-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ArrowLeftRight className="h-4 w-4" />
+              <span>แลกเวร</span>
+            </button>
+          </div>
+
           {/* Role Mode Info Banner */}
           {isMaster ? (
             <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 ring-1 ring-emerald-200">
               <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-              <span>สิทธิ์ Master: การเปลี่ยนเวรจะมีผลกับตารางและบันทึกลงประวัติทันที</span>
+              <span>
+                สิทธิ์ Master:{' '}
+                {mode === 'swap'
+                  ? 'การแลกเวรจะมีผลกับทั้งสองวันและบันทึกลงประวัติทันที'
+                  : 'การเปลี่ยนเวรจะมีผลกับตารางและบันทึกลงประวัติทันที'}
+              </span>
             </div>
           ) : (
             <div className="flex items-center gap-2 rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
@@ -351,36 +590,53 @@ export function EditShiftModal({
             </div>
           )}
 
-          {/* Existing Pending Request Conflict Warning */}
+          {/* Existing Pending Request Conflict Warning (checks both dates in Swap mode) */}
           {hasPendingConflict && (
             <div className="space-y-2.5 rounded-xl bg-amber-50 p-3.5 text-xs text-amber-950 ring-1 ring-amber-300">
               <div className="flex items-start gap-2 font-semibold text-amber-900">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <span>
-                  วันนี้มีคำขอเปลี่ยนเวรรออนุมัติอยู่แล้ว ({pendingRequests.length} รายการ)
+                  วันที่เลือกมีคำขอเปลี่ยนเวรรออนุมัติอยู่แล้ว ({conflictingPendingRequests.length}{' '}
+                  รายการ)
                 </span>
               </div>
 
               <ul className="space-y-1.5 pl-6">
-                {pendingRequests.map((req) => (
-                  <li
-                    key={req.id}
-                    className="rounded-lg bg-white/85 px-2.5 py-2 text-slate-800 ring-1 ring-amber-200/80"
-                  >
-                    <div className="font-semibold text-slate-900">
-                      {req.previousDoctor} → {req.requestedDoctor}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-600">
-                      แจ้งโดย {req.editorName} (ว.{req.medicalLicense}) •{' '}
-                      {formatBangkokTimestamp(req.createdAt)}
-                    </div>
-                    {req.note && (
-                      <div className="mt-0.5 text-[11px] text-slate-500">
-                        หมายเหตุ: {req.note}
+                {conflictingPendingRequests.map((req) => {
+                  const isSwapReq = req.requestType === 'swap' && Boolean(req.swapTarget);
+                  return (
+                    <li
+                      key={req.id}
+                      className="rounded-lg bg-white/85 px-2.5 py-2 text-slate-800 ring-1 ring-amber-200/80"
+                    >
+                      {isSwapReq && req.swapTarget ? (
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-violet-900">
+                            แลกเวร: {formatThaiDateShort(req.dateKey)} ⇄{' '}
+                            {formatThaiDateShort(req.swapTarget.dateKey)}
+                          </div>
+                          <div className="text-[11px] text-slate-700">
+                            {req.previousDoctor} ⇄ {req.requestedDoctor}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="font-semibold text-slate-900">
+                          {formatThaiDateShort(req.dateKey)}: {req.previousDoctor} →{' '}
+                          {req.requestedDoctor}
+                        </div>
+                      )}
+                      <div className="mt-0.5 text-[11px] text-slate-600">
+                        แจ้งโดย {req.editorName} (ว.{req.medicalLicense}) •{' '}
+                        {formatBangkokTimestamp(req.createdAt)}
                       </div>
-                    )}
-                  </li>
-                ))}
+                      {req.note && (
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          หมายเหตุ: {req.note}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
 
               {isMaster ? (
@@ -403,7 +659,7 @@ export function EditShiftModal({
                     className="mt-0.5 h-4 w-4 shrink-0 rounded accent-amber-700"
                   />
                   <span>
-                    รับทราบว่าวันนี้มีคำขอที่รออนุมัติอยู่แล้ว และต้องการส่งคำขอเพิ่มให้ Master พิจารณา
+                    รับทราบว่าวันที่เลือกมีคำขอที่รออนุมัติอยู่แล้ว และต้องการส่งคำขอเพิ่มให้ Master พิจารณา
                   </span>
                 </label>
               )}
@@ -441,50 +697,217 @@ export function EditShiftModal({
             </div>
           </div>
 
-          {/* Step 1: Select or type new doctor */}
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="new-doctor-input"
-                className="block text-sm font-semibold text-slate-800"
-              >
-                แพทย์ผู้อยู่เวรคนใหม่ <span className="text-rose-500">*</span>
-              </label>
-              {row.currentDoctor !== row.fixedDoctor && (
+          {/* Step 1A: Replace Mode */}
+          {mode === 'replace' ? (
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="new-doctor-input"
+                  className="block text-sm font-semibold text-slate-800"
+                >
+                  แพทย์ผู้อยู่เวรคนใหม่ <span className="text-rose-500">*</span>
+                </label>
+                {row.currentDoctor !== row.fixedDoctor && (
+                  <button
+                    type="button"
+                    onClick={() => setNewDoctor(row.fixedDoctor)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-800"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    คืนค่าเป็น {row.fixedDoctor}
+                  </button>
+                )}
+              </div>
+              <input
+                id="new-doctor-input"
+                type="text"
+                value={newDoctor}
+                onChange={(e) => {
+                  setNewDoctor(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="แตะเลือกชื่อด้านล่าง หรือพิมพ์ชื่อแพทย์คนใหม่"
+                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-medium text-slate-900 shadow-2xs focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none sm:text-sm"
+              />
+
+              <DoctorChipPicker
+                value={newDoctor}
+                onSelect={(name) => {
+                  setNewDoctor(name);
+                  if (error) setError(null);
+                }}
+                regularDoctors={regularDoctors}
+                partTimeDoctors={partTimeDoctors}
+                currentDoctor={row.currentDoctor}
+                partTimeHint="แพทย์ Part-time (หรือพิมพ์ชื่อใหม่ในช่องด้านบนได้)"
+              />
+            </div>
+          ) : (
+            /* Step 1B: Swap Mode */
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-slate-800">
+                  เลือกวันที่ต้องการแลกเวรด้วย <span className="text-rose-500">*</span>
+                </span>
+                {/* Month switcher for cross-month swaps */}
+                <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStepSwapMonth(-1)}
+                    disabled={!canStepPrevSwap}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                    aria-label="เดือนก่อนหน้า"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="min-w-28 text-center text-xs font-semibold text-slate-800">
+                    {formatThaiMonthYear(swapYear, swapMonthIndex0)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStepSwapMonth(1)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100"
+                    aria-label="เดือนถัดไป"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick filter by partner doctor */}
+              <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-1 pb-0.5 sm:flex-wrap sm:overflow-visible">
                 <button
                   type="button"
-                  onClick={() => setNewDoctor(row.fixedDoctor)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-800"
+                  onClick={() => setSwapDoctorFilter('ALL')}
+                  className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    swapDoctorFilter === 'ALL'
+                      ? 'bg-violet-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  คืนค่าเป็น {row.fixedDoctor}
+                  ทุกแพทย์ ({eligibleSwapRows.length})
                 </button>
+                {swapFilterDoctors.map((docName) => (
+                  <button
+                    key={docName}
+                    type="button"
+                    onClick={() => setSwapDoctorFilter(docName)}
+                    className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                      swapDoctorFilter === docName
+                        ? 'bg-violet-600 text-white shadow-2xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {docName}
+                  </button>
+                ))}
+              </div>
+
+              {/* Partner date list */}
+              {loadingSwapMonth ? (
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 py-8 text-xs text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  กำลังโหลดตารางเดือน {formatThaiMonthYear(swapYear, swapMonthIndex0)}...
+                </div>
+              ) : (
+                <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                  {visibleSwapRows.map((candidate) => {
+                    const isSelected = selectedSwapRow?.dateKey === candidate.dateKey;
+                    const candidatePending =
+                      (allPendingRequestsByDate[candidate.dateKey]?.length ?? 0) > 0;
+                    return (
+                      <button
+                        key={candidate.dateKey}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSwapRow(candidate);
+                          if (error) setError(null);
+                        }}
+                        className={`flex min-h-[46px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
+                          isSelected
+                            ? 'bg-violet-50 ring-1 ring-inset ring-violet-400'
+                            : candidate.isHoliday
+                            ? 'bg-rose-50/40 hover:bg-rose-50/80'
+                            : candidate.isWeekend
+                            ? 'bg-amber-50/35 hover:bg-amber-50/75'
+                            : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-6 font-bold text-slate-900 tabular-nums">
+                            {candidate.dayOfMonth}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              candidate.isHoliday
+                                ? 'bg-rose-100 text-rose-800'
+                                : candidate.isWeekend
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {WEEKDAY_THAI_SHORT[candidate.weekdayKey]}
+                          </span>
+                          <span className="truncate text-sm font-semibold text-slate-900">
+                            {candidate.currentDoctor}
+                          </span>
+                          {candidatePending && (
+                            <span
+                              className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                              title="วันนี้มีคำขอรออนุมัติอยู่"
+                            >
+                              <Clock className="h-2.5 w-2.5" />
+                              รอ
+                            </span>
+                          )}
+                        </div>
+                        {isSelected ? (
+                          <span className="shrink-0 rounded-full bg-violet-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                            เลือกแล้ว
+                          </span>
+                        ) : (
+                          <span className="shrink-0 text-[11px] text-slate-400">
+                            เลือก
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Live Swap Preview */}
+              {swapPairResult?.ok && (
+                <div className="space-y-2 rounded-xl bg-violet-50 p-3.5 text-xs ring-1 ring-violet-200">
+                  <div className="flex items-center gap-1.5 font-bold text-violet-900">
+                    <ArrowLeftRight className="h-3.5 w-3.5 text-violet-600" />
+                    <span>สรุปรายการแลกเวร</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {[swapPairResult.firstLeg, swapPairResult.secondLeg].map((leg) => (
+                      <div
+                        key={leg.dateKey}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 ring-1 ring-violet-200/70"
+                      >
+                        <span className="font-semibold text-slate-800">
+                          {formatThaiDateShort(leg.dateKey)} ({WEEKDAY_THAI_SHORT[leg.weekday]})
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="text-slate-500 line-through">
+                            {leg.previousDoctor}
+                          </span>
+                          <ArrowRight className="h-3.5 w-3.5 text-violet-600" />
+                          <span className="font-bold text-violet-900">
+                            {leg.requestedDoctor}
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
-            <input
-              id="new-doctor-input"
-              type="text"
-              value={newDoctor}
-              onChange={(e) => {
-                setNewDoctor(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder="แตะเลือกชื่อด้านล่าง หรือพิมพ์ชื่อแพทย์คนใหม่"
-              className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-medium text-slate-900 shadow-2xs focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none sm:text-sm"
-            />
-
-            <DoctorChipPicker
-              value={newDoctor}
-              onSelect={(name) => {
-                setNewDoctor(name);
-                if (error) setError(null);
-              }}
-              regularDoctors={regularDoctors}
-              partTimeDoctors={partTimeDoctors}
-              currentDoctor={row.currentDoctor}
-              partTimeHint="แพทย์ Part-time (หรือพิมพ์ชื่อใหม่ในช่องด้านบนได้)"
-            />
-          </div>
+          )}
 
           <hr className="border-slate-100" />
 
@@ -577,7 +1000,11 @@ export function EditShiftModal({
                 maxLength={300}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="เช่น แลกเวรกับ อ.กัญจน์"
+                placeholder={
+                  mode === 'swap'
+                    ? 'เช่น ตกลงแลกเวรกันเรียบร้อยแล้ว'
+                    : 'เช่น ฝากอยู่เวรแทนเนื่องจากติดประชุม'
+                }
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none sm:py-2 sm:text-sm"
               />
             </div>
@@ -615,18 +1042,26 @@ export function EditShiftModal({
             className={`inline-flex min-h-[44px] flex-2 items-center justify-center gap-1.5 rounded-xl px-5 py-2 text-sm font-semibold text-white shadow-xs transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none ${
               isMaster
                 ? 'bg-emerald-600 hover:bg-emerald-700'
+                : mode === 'swap'
+                ? 'bg-violet-600 hover:bg-violet-700'
                 : 'bg-blue-600 hover:bg-blue-700'
             }`}
           >
             {isMaster ? (
               <UserCheck className="h-4 w-4" />
+            ) : mode === 'swap' ? (
+              <ArrowLeftRight className="h-4 w-4" />
             ) : (
               <Send className="h-4 w-4" />
             )}
             {saving
               ? 'กำลังส่งข้อมูล...'
               : isMaster
-              ? 'บันทึกทันที (Master)'
+              ? mode === 'swap'
+                ? 'บันทึกแลกเวรทันที (Master)'
+                : 'บันทึกทันที (Master)'
+              : mode === 'swap'
+              ? 'ส่งคำขอแลกเวรให้ Master อนุมัติ'
               : 'ส่งคำขอให้ Master อนุมัติ'}
           </button>
         </div>

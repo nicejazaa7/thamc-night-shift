@@ -102,18 +102,44 @@ describe('scheduleEngine', () => {
     expect(isValidMedicalLicense('')).toBe(false);
   });
 
-  it('defaults target month to next month from day 15 onward', () => {
-    expect(getDefaultTargetMonth(new Date(2026, 10, 10))).toEqual({
-      year: 2026,
-      monthIndex0: 10,
-    });
-    expect(getDefaultTargetMonth(new Date(2026, 10, 25))).toEqual({
-      year: 2026,
-      monthIndex0: 11,
-    });
-    expect(getDefaultTargetMonth(new Date(2026, 11, 25))).toEqual({
+  it('defaults target month to Jan 2027 minimum, then next month from day 15 onward', () => {
+    expect(getDefaultTargetMonth(new Date(2026, 11, 12))).toEqual({
       year: 2027,
       monthIndex0: 0,
     });
+    expect(getDefaultTargetMonth(new Date(2027, 0, 10))).toEqual({
+      year: 2027,
+      monthIndex0: 0,
+    });
+    expect(getDefaultTargetMonth(new Date(2027, 0, 25))).toEqual({
+      year: 2027,
+      monthIndex0: 1,
+    });
+  });
+
+  it('classifies weekday, weekend, and public holidays from day.xlsx', () => {
+    const decRows = buildMonthRows(2026, 11, DEFAULT_FIXED_RULES, {});
+    const dec1 = decRows.find((r) => r.dateKey === '2026-12-01')!;
+    const dec5 = decRows.find((r) => r.dateKey === '2026-12-05')!;
+    const dec7 = decRows.find((r) => r.dateKey === '2026-12-07')!;
+    const dec10 = decRows.find((r) => r.dateKey === '2026-12-10')!;
+    const dec16 = decRows.find((r) => r.dateKey === '2026-12-16')!;
+    const dec31 = decRows.find((r) => r.dateKey === '2026-12-31')!;
+
+    expect(dec1.dayType).toBe('weekday');
+    expect(dec5.dayType).toBe('weekend');
+    expect(dec7.dayType).toBe('holiday');
+    expect(dec7.holidayName).toBe("Substitution for Father's Day");
+    expect(dec10.holidayName).toBe('Constitution Day');
+    expect(dec16.holidayName).toBe("Ex-Queen's Funeral");
+    expect(dec31.holidayName).toBe("New Year's Eve");
+
+    const aprRows = buildMonthRows(2027, 3, DEFAULT_FIXED_RULES, {});
+    const songkran = aprRows.filter((r) => r.holidayName === 'Songkran Festival');
+    expect(songkran.map((r) => r.dateKey)).toEqual([
+      '2027-04-13',
+      '2027-04-14',
+      '2027-04-15',
+    ]);
   });
 });

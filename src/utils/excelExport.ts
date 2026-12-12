@@ -120,7 +120,9 @@ export async function buildScheduleWorkbookBuffer({
     excelRow.height = 22;
 
     const isLast = idx === rows.length - 1;
-    const rowBg = item.isWeekend
+    const rowBg = item.isHoliday
+      ? 'FFFFE4E6' // soft rose tint for public holidays
+      : item.isWeekend
       ? 'FFFFF4E6' // warm soft amber tint for Sat/Sun
       : idx % 2 === 1
       ? 'FFF8FAFC' // subtle zebra stripe on weekdays
@@ -130,10 +132,12 @@ export async function buildScheduleWorkbookBuffer({
       cell.font = {
         name: FONT_NAME,
         size: 11.5,
-        bold: colNum === 3 || item.isWeekend,
+        bold: colNum === 3 || item.isWeekend || item.isHoliday,
         color: {
           argb:
-            colNum === 1 && item.isWeekend
+            colNum === 1 && item.isHoliday
+              ? 'FFBE123C'
+              : colNum === 1 && item.isWeekend
               ? 'FF9A3412'
               : 'FF0F172A',
         },

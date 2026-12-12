@@ -12,7 +12,11 @@ import {
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react';
-import { DEFAULT_FIXED_RULES } from './data/defaultRules';
+import {
+  DEFAULT_FIXED_RULES,
+  THAI_MONTH_SHORT,
+  UPFRONT_MONTHS,
+} from './data/defaultRules';
 import type {
   ChangeLogEntry,
   FixedRulesConfig,
@@ -21,12 +25,12 @@ import type {
 } from './types/schedule';
 import {
   buildMonthRows,
-  computeDoctorCounts,
   formatEnMonthYear,
   formatMonthKey,
   formatThaiMonthYear,
   getAllKnownDoctors,
   getDefaultTargetMonth,
+  isBeforeMinMonth,
   shiftMonth,
 } from './utils/scheduleEngine';
 import { storageService } from './services/storageService';
@@ -51,7 +55,6 @@ export function App() {
   const [logDateFilter, setLogDateFilter] = useState<string | null>(null);
 
   const [editingRow, setEditingRow] = useState<ScheduleDayRow | null>(null);
-  const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -116,11 +119,6 @@ export function App() {
     [year, monthIndex0, rules, overrides]
   );
 
-  const doctorCounts = useMemo(
-    () => computeDoctorCounts(rows, rules),
-    [rows, rules]
-  );
-
   const knownDoctors = useMemo(
     () => getAllKnownDoctors(rules, rows),
     [rules, rows]
@@ -134,21 +132,21 @@ export function App() {
     return map;
   }, [monthLogs]);
 
-  const handleStepMonth = (delta: number) => {
-    const next = shiftMonth(year, monthIndex0, delta);
-    setYear(next.year);
-    setMonthIndex0(next.monthIndex0);
-    setSelectedDoctorFilter(null);
+  const selectMonth = (targetYear: number, targetMonthIndex0: number) => {
+    setYear(targetYear);
+    setMonthIndex0(targetMonthIndex0);
     setLogDateFilter(null);
   };
 
-  const handleJumpNextMonth = () => {
-    const now = new Date();
-    const next = shiftMonth(now.getFullYear(), now.getMonth(), 1);
-    setYear(next.year);
-    setMonthIndex0(next.monthIndex0);
-    setSelectedDoctorFilter(null);
-    setLogDateFilter(null);
+  const canStepPrev = !isBeforeMinMonth(
+    shiftMonth(year, monthIndex0, -1).year,
+    shiftMonth(year, monthIndex0, -1).monthIndex0
+  );
+
+  const handleStepMonth = (delta: number) => {
+    const next = shiftMonth(year, monthIndex0, delta);
+    if (isBeforeMinMonth(next.year, next.monthIndex0)) return;
+    selectMonth(next.year, next.monthIndex0);
   };
 
   const handleSaveShift = async (payload: {
@@ -195,29 +193,32 @@ export function App() {
   const enMonthLabel = formatEnMonthYear(year, monthIndex0);
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-14">
+    <div className="min-h-screen bg-slate-50 pb-[max(3.5rem,env(safe-area-inset-bottom))]">
       {/* Top Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="h-1 w-full bg-gradient-to-r from-[#1B365D] via-[#B91C1C] to-[#D97706]" />
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1B365D] text-white shadow-xs">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1B365D] text-white shadow-xs sm:h-10 sm:w-10">
               <Stethoscope className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-slate-900 sm:text-lg">
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-lg">
                 THAMC Night Shift
               </h1>
-              <p className="text-xs text-slate-500">
+              <p className="truncate text-[11px] text-slate-500 sm:hidden">
+                IPD 18.00–07.00 น.
+              </p>
+              <p className="hidden truncate text-xs text-slate-500 sm:block">
                 ตารางเวรแพทย์อายุรกรรม ศูนย์การแพทย์ธรรมศาสตร์ (IPD 18.00–07.00 น.)
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* Sync Status Pill */}
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium sm:px-3 sm:text-xs ${
                 storageService.mode === 'firebase'
                   ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
                   : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
@@ -226,12 +227,13 @@ export function App() {
               {storageService.mode === 'firebase' ? (
                 <>
                   <Cloud className="h-3.5 w-3.5" />
-                  Live Sync
+                  <span className="hidden sm:inline">Live Sync</span>
+                  <span className="sm:hidden">Live</span>
                 </>
               ) : (
                 <>
                   <HardDrive className="h-3.5 w-3.5" />
-                  Local Mode
+                  Local
                 </>
               )}
             </span>
@@ -241,41 +243,44 @@ export function App() {
               type="button"
               onClick={handleExportExcel}
               disabled={exporting}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60 sm:text-sm"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700 active:scale-95 disabled:opacity-60 sm:min-h-[40px] sm:px-3.5 sm:text-sm"
             >
               <Download className="h-4 w-4" />
-              {exporting ? 'กำลังสร้างไฟล์...' : 'Export .xlsx'}
+              <span className="sm:hidden">{exporting ? '...' : '.xlsx'}</span>
+              <span className="hidden sm:inline">
+                {exporting ? 'กำลังสร้างไฟล์...' : 'Export .xlsx'}
+              </span>
             </button>
           </div>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="mx-auto flex max-w-6xl items-center gap-1 px-4 sm:px-6">
+        <div className="mx-auto flex max-w-5xl items-center px-2 sm:gap-1 sm:px-6">
           <button
             type="button"
             onClick={() => setActiveTab('schedule')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-sm font-semibold transition ${
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-2.5 text-xs font-semibold transition sm:flex-none sm:px-3.5 sm:text-sm ${
               activeTab === 'schedule'
                 ? 'border-[#1B365D] text-[#1B365D]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <CalendarDays className="h-4 w-4" />
+            <CalendarDays className="h-4 w-4 shrink-0" />
             ตารางเวร
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('logs')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-sm font-semibold transition ${
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-2.5 text-xs font-semibold transition sm:flex-none sm:px-3.5 sm:text-sm ${
               activeTab === 'logs'
                 ? 'border-[#1B365D] text-[#1B365D]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <History className="h-4 w-4" />
-            ประวัติการเปลี่ยนเวร
+            <History className="h-4 w-4 shrink-0" />
+            ประวัติแก้ไข
             {monthLogs.length > 0 && (
-              <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-700">
+              <span className="rounded-full bg-blue-100 px-1.5 py-0.5 text-[11px] font-bold text-blue-700">
                 {monthLogs.length}
               </span>
             )}
@@ -283,20 +288,20 @@ export function App() {
           <button
             type="button"
             onClick={() => setActiveTab('rules')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-sm font-semibold transition ${
+            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-2.5 text-xs font-semibold transition sm:flex-none sm:px-3.5 sm:text-sm ${
               activeTab === 'rules'
                 ? 'border-[#1B365D] text-[#1B365D]'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Settings2 className="h-4 w-4" />
+            <Settings2 className="h-4 w-4 shrink-0" />
             ตาราง Fix
           </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-6xl space-y-5 px-4 pt-6 sm:px-6">
+      <main className="mx-auto max-w-5xl space-y-4 px-3.5 pt-4 sm:space-y-5 sm:px-6 sm:pt-6">
         {syncError && (
           <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-200">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
@@ -309,39 +314,56 @@ export function App() {
 
         {/* Month Selector Bar (visible on schedule & logs tabs) */}
         {activeTab !== 'rules' && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white px-4 py-3.5 shadow-xs ring-1 ring-slate-200">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleStepMonth(-1)}
-                className="rounded-xl border border-slate-200 p-2 text-slate-600 transition hover:bg-slate-100"
-                aria-label="เดือนก่อนหน้า"
-              >
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-              <div className="min-w-44 text-center sm:min-w-56">
-                <div className="text-base font-bold text-slate-900 sm:text-lg">
-                  {thaiMonthLabel}
+          <div className="space-y-3 rounded-2xl bg-white px-3.5 py-3 shadow-xs ring-1 ring-slate-200 sm:px-4 sm:py-3.5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center justify-between gap-2 sm:justify-start">
+                <button
+                  type="button"
+                  onClick={() => handleStepMonth(-1)}
+                  disabled={!canStepPrev}
+                  className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition hover:bg-slate-100 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 sm:h-10 sm:w-10"
+                  aria-label="เดือนก่อนหน้า"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <div className="min-w-40 text-center sm:min-w-52">
+                  <div className="text-base font-bold text-slate-900 sm:text-lg">
+                    {thaiMonthLabel}
+                  </div>
+                  <div className="text-xs text-slate-500">{enMonthLabel}</div>
                 </div>
-                <div className="text-xs text-slate-500">{enMonthLabel}</div>
+                <button
+                  type="button"
+                  onClick={() => handleStepMonth(1)}
+                  className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition hover:bg-slate-100 active:scale-95 sm:h-10 sm:w-10"
+                  aria-label="เดือนถัดไป"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => handleStepMonth(1)}
-                className="rounded-xl border border-slate-200 p-2 text-slate-600 transition hover:bg-slate-100"
-                aria-label="เดือนถัดไป"
-              >
-                <ChevronRight className="h-5 w-5" />
-              </button>
-            </div>
 
-            <button
-              type="button"
-              onClick={handleJumpNextMonth}
-              className="rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-200"
-            >
-              ไปที่เดือนถัดไป (ส่งเลขา)
-            </button>
+              {/* Quick Month Jump Pills: Dec 2026 – May 2027 (horizontal scroll on mobile) */}
+              <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-1.5 overflow-x-auto px-1 pb-0.5 sm:flex-wrap sm:overflow-visible">
+                {UPFRONT_MONTHS.map((m) => {
+                  const isActive = m.year === year && m.monthIndex0 === monthIndex0;
+                  const shortThaiYear = String(m.year + 543).slice(-2);
+                  return (
+                    <button
+                      key={`${m.year}-${m.monthIndex0}`}
+                      type="button"
+                      onClick={() => selectMonth(m.year, m.monthIndex0)}
+                      className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                        isActive
+                          ? 'bg-[#1B365D] text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {THAI_MONTH_SHORT[m.monthIndex0]} {shortThaiYear}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -349,10 +371,7 @@ export function App() {
         {activeTab === 'schedule' && (
           <ScheduleTable
             rows={rows}
-            doctorCounts={doctorCounts}
             regularDoctors={rules.regularDoctors}
-            selectedDoctorFilter={selectedDoctorFilter}
-            onSelectDoctorFilter={setSelectedDoctorFilter}
             onEditRow={(row) => setEditingRow(row)}
             onViewDayLog={handleViewDayLog}
             logCountByDate={logCountByDate}

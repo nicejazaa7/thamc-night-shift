@@ -37,6 +37,8 @@ export interface ChangeLogEntry {
   createdAt: string; // ISO timestamp
 }
 
+export type DayType = 'weekday' | 'weekend' | 'holiday';
+
 export interface ScheduleDayRow {
   dateKey: string; // "YYYY-MM-DD"
   date: Date;
@@ -49,6 +51,9 @@ export interface ScheduleDayRow {
   currentDoctor: string;
   isModified: boolean;
   isWeekend: boolean;
+  isHoliday: boolean;
+  dayType: DayType;
+  holidayName?: string;
   override?: ShiftOverride;
 }
 

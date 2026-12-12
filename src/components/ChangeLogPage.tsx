@@ -88,7 +88,7 @@ export function ChangeLogPage({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="ค้นหาชื่อแพทย์, ผู้แก้ไข, เลข ว...."
-            className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+            className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pr-3 pl-9 text-base text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none sm:py-2 sm:text-sm"
           />
         </div>
       </div>

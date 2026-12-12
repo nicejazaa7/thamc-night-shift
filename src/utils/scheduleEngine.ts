@@ -1,4 +1,7 @@
 import {
+  MIN_MONTH_INDEX0,
+  MIN_YEAR,
+  PUBLIC_HOLIDAYS,
   THAI_MONTH_NAMES,
   EN_MONTH_NAMES,
   WEEKDAY_FULL_EN,
@@ -6,6 +9,7 @@ import {
   WEEKDAY_THAI,
 } from '../data/defaultRules';
 import type {
+  DayType,
   DoctorShiftCount,
   FixedRulesConfig,
   ScheduleDayRow,
@@ -47,18 +51,27 @@ export function shiftMonth(
   return { year: d.getFullYear(), monthIndex0: d.getMonth() };
 }
 
+export function isBeforeMinMonth(year: number, monthIndex0: number): boolean {
+  return year < MIN_YEAR || (year === MIN_YEAR && monthIndex0 < MIN_MONTH_INDEX0);
+}
+
 /**
- * Because the coordinator submits next month's shift list around the 25th–26th,
- * default to next month starting on day 15 of the current month.
+ * Defaults to Jan 2027 (ม.ค. 70) as the earliest active month; once inside 2027+,
+ * automatically switches to next month starting on day 15 for secretary submission.
  */
 export function getDefaultTargetMonth(now: Date = new Date()): {
   year: number;
   monthIndex0: number;
 } {
-  if (now.getDate() >= 15) {
-    return shiftMonth(now.getFullYear(), now.getMonth(), 1);
+  const candidate =
+    now.getDate() >= 15
+      ? shiftMonth(now.getFullYear(), now.getMonth(), 1)
+      : { year: now.getFullYear(), monthIndex0: now.getMonth() };
+
+  if (isBeforeMinMonth(candidate.year, candidate.monthIndex0)) {
+    return { year: MIN_YEAR, monthIndex0: MIN_MONTH_INDEX0 };
   }
-  return { year: now.getFullYear(), monthIndex0: now.getMonth() };
+  return candidate;
 }
 
 /**
@@ -107,6 +120,10 @@ export function buildMonthRows(
     const override = overrides[dateKey];
     const currentDoctor = override?.doctor?.trim() || fixedDoctor;
     const isModified = Boolean(override && currentDoctor !== fixedDoctor);
+    const isWeekend = weekdayKey === 'Sat' || weekdayKey === 'Sun';
+    const holidayName = PUBLIC_HOLIDAYS[dateKey];
+    const isHoliday = Boolean(holidayName);
+    const dayType: DayType = isHoliday ? 'holiday' : isWeekend ? 'weekend' : 'weekday';
 
     rows.push({
       dateKey,
@@ -119,7 +136,10 @@ export function buildMonthRows(
       fixedDoctor,
       currentDoctor,
       isModified,
-      isWeekend: weekdayKey === 'Sat' || weekdayKey === 'Sun',
+      isWeekend,
+      isHoliday,
+      dayType,
+      holidayName,
       override,
     });
   }

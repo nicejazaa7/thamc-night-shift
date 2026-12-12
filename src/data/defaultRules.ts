@@ -47,6 +47,57 @@ export const THAI_MONTH_NAMES: string[] = [
   'ธันวาคม',
 ];
 
+export const THAI_MONTH_SHORT: string[] = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+];
+
+export const MIN_YEAR = 2027;
+export const MIN_MONTH_INDEX0 = 0; // January 2027 (ม.ค. 70)
+
+export const UPFRONT_MONTHS: { year: number; monthIndex0: number }[] = [
+  { year: 2027, monthIndex0: 0 }, // Jan 2027 (ม.ค. 70)
+  { year: 2027, monthIndex0: 1 }, // Feb 2027 (ก.พ. 70)
+  { year: 2027, monthIndex0: 2 }, // Mar 2027 (มี.ค. 70)
+  { year: 2027, monthIndex0: 3 }, // Apr 2027 (เม.ย. 70)
+  { year: 2027, monthIndex0: 4 }, // May 2027 (พ.ค. 70)
+];
+
+/**
+ * Thai public holidays extracted from day.xlsx (Jul 2026 – May 2027).
+ */
+export const PUBLIC_HOLIDAYS: Record<string, string> = {
+  '2026-07-28': "King Maha Vajiralongkorn's Birthday",
+  '2026-07-29': 'Asarnha Bucha Day',
+  '2026-07-30': 'Buddhist Lent Day',
+  '2026-08-12': "Queen Sirikit Mother's Day",
+  '2026-10-13': 'King Bhumibol Memorial Day',
+  '2026-10-23': 'Chulalongkorn Day',
+  '2026-12-07': "Substitution for Father's Day",
+  '2026-12-10': 'Constitution Day',
+  '2026-12-16': "Ex-Queen's Funeral",
+  '2026-12-31': "New Year's Eve",
+  '2027-01-01': "New Year's Day",
+  '2027-02-22': 'Substitution for Makha Bucha Day',
+  '2027-04-06': 'Chakri Memorial Day',
+  '2027-04-13': 'Songkran Festival',
+  '2027-04-14': 'Songkran Festival',
+  '2027-04-15': 'Songkran Festival',
+  '2027-05-04': 'Coronation Day',
+  '2027-05-19': 'Visakha Bucha Day',
+  '2027-05-24': 'Royal Ploughing Ceremony Day',
+};
+
 export const EN_MONTH_NAMES: string[] = [
   'January',
   'February',

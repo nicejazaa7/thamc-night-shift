@@ -8,6 +8,7 @@ import {
   getFixedDoctorForDate,
   getUpfrontMonths,
   getWeekdayOccurrence,
+  groupPendingRequestsByDate,
   isValidMedicalLicense,
   normalizeFixedRules,
 } from './scheduleEngine';
@@ -190,6 +191,73 @@ describe('scheduleEngine', () => {
       { year: 2027, monthIndex0: 7 },
       { year: 2027, monthIndex0: 8 },
       { year: 2027, monthIndex0: 9 },
+    ]);
+  });
+
+  it('groups same-date pending requests together and sorts dates 1–31 chronologically', () => {
+    const groups = groupPendingRequestsByDate([
+      {
+        id: 'req-later',
+        monthKey: '2027-01',
+        dateKey: '2027-01-06',
+        weekday: 'Wed',
+        fixedDoctor: 'อัศนี',
+        previousDoctor: 'อัศนี',
+        requestedDoctor: 'ณฐอร',
+        editorName: 'ณฐอร',
+        medicalLicense: '54321',
+        status: 'pending',
+        createdAt: '2026-12-12T15:44:00.000Z',
+      },
+      {
+        id: 'req-day10',
+        monthKey: '2027-01',
+        dateKey: '2027-01-10',
+        weekday: 'Sun',
+        fixedDoctor: 'อัศนี',
+        previousDoctor: 'อัศนี',
+        requestedDoctor: 'ณฐอร',
+        editorName: 'ณฐอร',
+        medicalLicense: '54321',
+        status: 'pending',
+        createdAt: '2026-12-12T15:43:30.000Z',
+      },
+      {
+        id: 'req-earlier',
+        monthKey: '2027-01',
+        dateKey: '2027-01-06',
+        weekday: 'Wed',
+        fixedDoctor: 'อัศนี',
+        previousDoctor: 'อัศนี',
+        requestedDoctor: 'สรวิศ',
+        editorName: 'สรวิศ',
+        medicalLicense: '12345',
+        status: 'pending',
+        createdAt: '2026-12-12T15:43:00.000Z',
+      },
+      {
+        id: 'req-day2',
+        monthKey: '2027-01',
+        dateKey: '2027-01-02',
+        weekday: 'Sat',
+        fixedDoctor: 'กีรติ',
+        previousDoctor: 'กีรติ',
+        requestedDoctor: 'พิชญุตม์พงศ์',
+        editorName: 'กีรติ',
+        medicalLicense: '11111',
+        status: 'pending',
+        createdAt: '2026-12-12T15:45:00.000Z',
+      },
+    ]);
+
+    expect(groups.map((g) => g.dateKey)).toEqual([
+      '2027-01-02',
+      '2027-01-06',
+      '2027-01-10',
+    ]);
+    expect(groups[1].requests.map((r) => r.id)).toEqual([
+      'req-earlier',
+      'req-later',
     ]);
   });
 });

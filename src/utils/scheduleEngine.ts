@@ -15,6 +15,7 @@ import type {
   FixedRulesConfig,
   FixedScheduleMatrix,
   ScheduleDayRow,
+  ShiftChangeRequest,
   ShiftOverride,
   WeekdayKey,
 } from '../types/schedule';
@@ -296,6 +297,46 @@ export function formatEnMonthYear(year: number, monthIndex0: number): string {
 export function formatThaiDate(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   return `${d} ${THAI_MONTH_NAMES[m - 1]} ${y + 543}`;
+}
+
+export interface DateRequestGroup {
+  dateKey: string;
+  monthKey: string;
+  weekday: WeekdayKey;
+  requests: ShiftChangeRequest[];
+}
+
+/**
+ * Groups pending shift requests by calendar date ascending (1–31 per month),
+ * keeping multiple requests for the same date together ordered oldest-first
+ * so the Master can see who requested first at a glance.
+ */
+export function groupPendingRequestsByDate(
+  requests: ShiftChangeRequest[]
+): DateRequestGroup[] {
+  const byDate = new Map<string, ShiftChangeRequest[]>();
+  for (const req of requests) {
+    const list = byDate.get(req.dateKey);
+    if (list) {
+      list.push(req);
+    } else {
+      byDate.set(req.dateKey, [req]);
+    }
+  }
+
+  return Array.from(byDate.entries())
+    .sort(([dateA], [dateB]) => dateA.localeCompare(dateB))
+    .map(([dateKey, items]) => {
+      const sortedItems = [...items].sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt)
+      );
+      return {
+        dateKey,
+        monthKey: sortedItems[0].monthKey,
+        weekday: sortedItems[0].weekday,
+        requests: sortedItems,
+      };
+    });
 }
 
 export function formatBangkokTimestamp(iso: string): string {

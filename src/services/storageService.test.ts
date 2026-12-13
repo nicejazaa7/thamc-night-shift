@@ -37,7 +37,7 @@ describe('storageService stale-swap safeguards', () => {
     });
   });
 
-  it('blocks approving Swap #2 after Swap #1 changes the shared date (6th/12th/13th scenario)', async () => {
+  it('blocks submitting overlapping requests until Master approves or rejects the pending one', async () => {
     // Jan 2027 initial fixed schedule:
     // 2027-01-06 (Wed Wk1) = อัศนี
     // 2027-01-12 (Tue <=15) = กัญจน์
@@ -56,7 +56,7 @@ describe('storageService stale-swap safeguards', () => {
     expect(pair2.ok).toBe(true);
     if (!pair1.ok || !pair2.ok) return;
 
-    // Both swaps submitted while Swap #1 is still unapproved
+    // Swap #1 (6th ⇄ 13th) submitted and waiting for Master
     await localStorageService.submitShiftRequest({
       requestType: 'swap',
       ...pair1.firstLeg,
@@ -64,13 +64,32 @@ describe('storageService stale-swap safeguards', () => {
       editorName: 'อัศนี',
       medicalLicense: '11111',
     });
-    await localStorageService.submitShiftRequest({
-      requestType: 'swap',
-      ...pair2.firstLeg,
-      swapTarget: pair2.secondLeg,
-      editorName: 'กัญจน์',
-      medicalLicense: '22222',
-    });
+
+    // Submitting Swap #2 touching 13th MUST be blocked while Swap #1 is pending
+    await expect(
+      localStorageService.submitShiftRequest({
+        requestType: 'swap',
+        ...pair2.firstLeg,
+        swapTarget: pair2.secondLeg,
+        editorName: 'กัญจน์',
+        medicalLicense: '22222',
+      })
+    ).rejects.toThrow('มีคำขอเปลี่ยนเวรที่รออนุมัติอยู่แล้ว');
+
+    // Submitting a single-day replace on 6th MUST also be blocked
+    await expect(
+      localStorageService.submitShiftRequest({
+        requestType: 'replace',
+        monthKey: '2027-01',
+        dateKey: '2027-01-06',
+        weekday: 'Wed',
+        fixedDoctor: 'อัศนี',
+        previousDoctor: 'อัศนี',
+        requestedDoctor: 'วิทวัส',
+        editorName: 'วิทวัส',
+        medicalLicense: '33333',
+      })
+    ).rejects.toThrow('มีคำขอเปลี่ยนเวรที่รออนุมัติอยู่แล้ว');
 
     let allRequests: ShiftChangeRequest[] = [];
     const unsub = localStorageService.subscribeShiftRequests(
@@ -82,24 +101,67 @@ describe('storageService stale-swap safeguards', () => {
     unsub();
 
     const swap1 = allRequests.find((r) => r.dateKey === '2027-01-06')!;
-    const swap2 = allRequests.find((r) => r.dateKey === '2027-01-12')!;
 
-    // Approving Swap #1 succeeds: 6th -> สรวิศ, 13th -> อัศนี
+    // Master approves Swap #1 -> 6th becomes สรวิศ, 13th becomes อัศนี
     await localStorageService.approveShiftRequest(swap1.id, 'Master');
     const overridesAfter1 = await localStorageService.getMonthOverrides('2027-01');
     expect(overridesAfter1['2027-01-06']?.doctor).toBe('สรวิศ');
     expect(overridesAfter1['2027-01-13']?.doctor).toBe('อัศนี');
 
-    // Approving stale Swap #2 MUST abort so สรวิศ isn't duplicated and อัศนี isn't dropped
-    await expect(
-      localStorageService.approveShiftRequest(swap2.id, 'Master')
-    ).rejects.toThrow('ไม่สามารถอนุมัติแลกเวรได้');
+    // Now กัญจน์ can submit a fresh swap (12th กัญจน์ ⇄ 13th อัศนี) against the updated schedule
+    const updatedRows = buildMonthRows(2027, 0, DEFAULT_FIXED_RULES, overridesAfter1);
+    const freshPair = buildNormalizedSwapPair(updatedRows[11], updatedRows[12]);
+    expect(freshPair.ok).toBe(true);
+    if (!freshPair.ok) return;
+    expect(freshPair.secondLeg.previousDoctor).toBe('อัศนี');
 
-    // Verify schedule remained clean and Swap #2 is still pending (ready to reject)
-    const overridesAfter2 = await localStorageService.getMonthOverrides('2027-01');
-    expect(overridesAfter2['2027-01-06']?.doctor).toBe('สรวิศ');
-    expect(overridesAfter2['2027-01-12']).toBeUndefined(); // still กัญจน์ (fixed)
-    expect(overridesAfter2['2027-01-13']?.doctor).toBe('อัศนี');
+    await localStorageService.submitShiftRequest({
+      requestType: 'swap',
+      ...freshPair.firstLeg,
+      swapTarget: freshPair.secondLeg,
+      editorName: 'กัญจน์',
+      medicalLicense: '22222',
+    });
+  });
+
+  it('blocks approving a pending swap if Master direct-edited one of its dates in the meantime', async () => {
+    const janRows = buildMonthRows(2027, 0, DEFAULT_FIXED_RULES, {});
+    const pair1 = buildNormalizedSwapPair(janRows[5], janRows[12]); // 6th & 13th
+    expect(pair1.ok).toBe(true);
+    if (!pair1.ok) return;
+
+    await localStorageService.submitShiftRequest({
+      requestType: 'swap',
+      ...pair1.firstLeg,
+      swapTarget: pair1.secondLeg,
+      editorName: 'อัศนี',
+      medicalLicense: '11111',
+    });
+
+    // Master direct-edits 13th before reviewing the pending swap
+    await localStorageService.saveShiftChange({
+      monthKey: '2027-01',
+      dateKey: '2027-01-13',
+      weekday: 'Wed',
+      fixedDoctor: 'สรวิศ',
+      previousDoctor: 'สรวิศ',
+      newDoctor: 'พิชญุตม์พงศ์',
+      editorName: 'Master',
+      medicalLicense: '99999',
+    });
+
+    let allRequests: ShiftChangeRequest[] = [];
+    const unsub = localStorageService.subscribeShiftRequests(
+      (list) => {
+        allRequests = list;
+      },
+      () => {}
+    );
+    unsub();
+
+    await expect(
+      localStorageService.approveShiftRequest(allRequests[0].id, 'Master')
+    ).rejects.toThrow('ไม่สามารถอนุมัติแลกเวรได้');
   });
 
   it('blocks stale Master direct swap if one leg changed before saving', async () => {

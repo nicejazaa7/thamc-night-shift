@@ -1,4 +1,12 @@
-import { ArrowLeftRight, CalendarHeart, Clock, Edit3, History, Loader2 } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  CalendarHeart,
+  Clock,
+  Edit3,
+  History,
+  Loader2,
+  Lock,
+} from 'lucide-react';
 import { WEEKDAY_THAI_SHORT } from '../data/defaultRules';
 import type { ScheduleDayRow, ShiftChangeRequest } from '../types/schedule';
 import { formatThaiDateShort } from '../utils/scheduleEngine';
@@ -239,15 +247,27 @@ export function ScheduleTable({
                           <span>{dayLogs}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onEditRow(row)}
-                        disabled={isLoading}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700 disabled:opacity-50"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        {actionLabel}
-                      </button>
+                      {!isMaster && dayPending.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={onOpenPendingTab}
+                          title="มีคำขอรออนุมัติอยู่แล้ว กรุณาให้ Master พิจารณาก่อน"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 transition hover:bg-amber-100"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          รออนุมัติ
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onEditRow(row)}
+                          disabled={isLoading}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          {actionLabel}
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -378,15 +398,26 @@ export function ScheduleTable({
                     </span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onEditRow(row)}
-                  disabled={isLoading}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-2xs active:scale-95 active:bg-blue-700 disabled:opacity-50"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  {actionLabel}
-                </button>
+                {!isMaster && dayPending.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={onOpenPendingTab}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 active:scale-95"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    รออนุมัติ
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onEditRow(row)}
+                    disabled={isLoading}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-2xs active:scale-95 active:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    {actionLabel}
+                  </button>
+                )}
               </div>
             </div>
           );

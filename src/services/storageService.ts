@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -26,6 +27,7 @@ import type {
   SwapLegTarget,
 } from '../types/schedule';
 import {
+  findConflictingPendingRequest,
   formatThaiDateShort,
   getFixedDoctorForDate,
   parseDateKey,
@@ -253,6 +255,28 @@ const firebaseStorage: ShiftStorageService = {
     const cleanedLicense = input.medicalLicense.trim();
     const cleanedNote = input.note?.trim() || '';
     const isSwap = input.requestType === 'swap' && Boolean(input.swapTarget);
+
+    // Block submitting on any date that already has a pending request awaiting Master
+    const requestedDateKeys =
+      isSwap && input.swapTarget
+        ? [input.dateKey, input.swapTarget.dateKey]
+        : [input.dateKey];
+    const pendingSnap = await getDocs(
+      query(collection(db, 'shiftRequests'), where('status', '==', 'pending'))
+    );
+    const activePending: ShiftChangeRequest[] = pendingSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ShiftChangeRequest, 'id'>),
+    }));
+    const conflict = findConflictingPendingRequest(activePending, requestedDateKeys);
+    if (conflict) {
+      const conflictDate = requestedDateKeys.includes(conflict.dateKey)
+        ? conflict.dateKey
+        : conflict.swapTarget?.dateKey ?? conflict.dateKey;
+      throw new Error(
+        `วันที่ ${formatThaiDateShort(conflictDate)} มีคำขอเปลี่ยนเวรที่รออนุมัติอยู่แล้ว (โดย ${conflict.editorName}) กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน`
+      );
+    }
 
     const payload: Omit<ShiftChangeRequest, 'id'> = {
       requestType: isSwap ? 'swap' : 'replace',
@@ -742,6 +766,21 @@ const localStorageService: ShiftStorageService = {
     const cleanedNote = input.note?.trim() || '';
     const isSwap = input.requestType === 'swap' && Boolean(input.swapTarget);
     const requests = readLocalRequests();
+
+    const requestedDateKeys =
+      isSwap && input.swapTarget
+        ? [input.dateKey, input.swapTarget.dateKey]
+        : [input.dateKey];
+    const conflict = findConflictingPendingRequest(requests, requestedDateKeys);
+    if (conflict) {
+      const conflictDate = requestedDateKeys.includes(conflict.dateKey)
+        ? conflict.dateKey
+        : conflict.swapTarget?.dateKey ?? conflict.dateKey;
+      throw new Error(
+        `วันที่ ${formatThaiDateShort(conflictDate)} มีคำขอเปลี่ยนเวรที่รออนุมัติอยู่แล้ว (โดย ${conflict.editorName}) กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน`
+      );
+    }
+
     requests.unshift({
       id: `local-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       requestType: isSwap ? 'swap' : 'replace',

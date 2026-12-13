@@ -201,7 +201,6 @@ export function EditShiftModal({
   const [editorName, setEditorName] = useState('');
   const [medicalLicense, setMedicalLicense] = useState('');
   const [note, setNote] = useState('');
-  const [acknowledgedConflict, setAcknowledgedConflict] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -241,7 +240,6 @@ export function EditShiftModal({
       setSelectedSwapDateKey(null);
       setOtherMonthOverrides({});
       setSwapMonthLoadError(null);
-      setAcknowledgedConflict(false);
       setError(null);
       setSaving(false);
     } else {
@@ -400,12 +398,6 @@ export function EditShiftModal({
     return list;
   }, [row, mode, selectedSwapRow, allPendingRequestsByDate]);
 
-  const conflictSignature = conflictingPendingRequests.map((r) => r.id).join(',');
-
-  useEffect(() => {
-    setAcknowledgedConflict(false);
-  }, [conflictSignature]);
-
   // Prevent background scroll + support Escape key dismissal
   useEffect(() => {
     if (!rowDateKey) return;
@@ -430,6 +422,7 @@ export function EditShiftModal({
   const isUnchanged = trimmedDoctor === row.currentDoctor;
   const licenseValid = isValidMedicalLicense(medicalLicense);
   const hasPendingConflict = conflictingPendingRequests.length > 0;
+  const isBlockedByPending = !isMaster && hasPendingConflict;
   const liveDoctorChanged =
     openedDoctorRef.current !== null &&
     openedDoctorRef.current !== row.currentDoctor;
@@ -494,8 +487,8 @@ export function EditShiftModal({
       setError('กรุณาระบุเลขที่ใบประกอบวิชาชีพเวชกรรมเป็นตัวเลข 5 หลัก');
       return;
     }
-    if (!isMaster && hasPendingConflict && !acknowledgedConflict) {
-      setError('กรุณาติ๊กยืนยันรับทราบว่ามีคำขอที่รออนุมัติอยู่แล้วก่อนส่งคำขอ');
+    if (isBlockedByPending) {
+      setError('วันที่เลือกมีคำขอเปลี่ยนเวรรออนุมัติอยู่แล้ว กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน');
       return;
     }
 
@@ -532,18 +525,17 @@ export function EditShiftModal({
       ? Boolean(trimmedDoctor) && !isUnchanged
       : Boolean(swapPairResult?.ok);
 
-  const validationHint =
-    mode === 'replace' && trimmedDoctor && isUnchanged
-      ? 'ชื่อแพทย์นี้ตรงกับแพทย์ปัจจุบันในตารางแล้ว'
-      : mode === 'swap' && !selectedSwapRow
-      ? 'กรุณาเลือกวันที่ต้องการแลกเวรด้านบน'
-      : step1Complete && !editorName.trim()
-      ? 'กรุณาระบุชื่อผู้ทำรายการด้านล่าง'
-      : step1Complete && !licenseValid
-      ? `กรุณากรอกเลขที่ใบประกอบวิชาชีพให้ครบ 5 หลัก (${medicalLicense.length}/5)`
-      : step1Complete && !isMaster && hasPendingConflict && !acknowledgedConflict
-      ? 'กรุณาติ๊กยืนยันรับทราบคำขอที่รออนุมัติอยู่ด้านบนก่อนส่งคำขอ'
-      : null;
+  const validationHint = isBlockedByPending
+    ? 'วันที่เลือกมีคำขอรออนุมัติอยู่แล้ว — กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน'
+    : mode === 'replace' && trimmedDoctor && isUnchanged
+    ? 'ชื่อแพทย์นี้ตรงกับแพทย์ปัจจุบันในตารางแล้ว'
+    : mode === 'swap' && !selectedSwapRow
+    ? 'กรุณาเลือกวันที่ต้องการแลกเวรด้านบน'
+    : step1Complete && !editorName.trim()
+    ? 'กรุณาระบุชื่อผู้ทำรายการด้านล่าง'
+    : step1Complete && !licenseValid
+    ? `กรุณากรอกเลขที่ใบประกอบวิชาชีพให้ครบ 5 หลัก (${medicalLicense.length}/5)`
+    : null;
 
   return (
     <div
@@ -713,20 +705,18 @@ export function EditShiftModal({
                   ไปตรวจสอบ / อนุมัติคำขอในแท็บ &ldquo;รออนุมัติ&rdquo;
                 </button>
               ) : (
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg bg-amber-100/70 p-2.5 text-xs font-medium text-amber-950 ring-1 ring-amber-300/80">
-                  <input
-                    type="checkbox"
-                    checked={acknowledgedConflict}
-                    onChange={(e) => {
-                      setAcknowledgedConflict(e.target.checked);
-                      if (error) setError(null);
-                    }}
-                    className="mt-0.5 h-4 w-4 shrink-0 rounded accent-amber-700"
-                  />
-                  <span>
-                    รับทราบว่าวันที่เลือกมีคำขอที่รออนุมัติอยู่แล้ว และต้องการส่งคำขอเพิ่มให้ Master พิจารณา
-                  </span>
-                </label>
+                <div className="space-y-2 rounded-lg bg-rose-50 p-2.5 text-xs font-medium text-rose-800 ring-1 ring-rose-200">
+                  <p>
+                    ไม่สามารถส่งคำขอซ้ำในวันที่กำลังรออนุมัติได้ กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onOpenPendingTab}
+                    className="inline-flex min-h-[38px] w-full items-center justify-center rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                  >
+                    ดูรายละเอียดในแท็บ &ldquo;รออนุมัติ&rdquo;
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -907,17 +897,22 @@ export function EditShiftModal({
                     const isSelected = selectedSwapRow?.dateKey === candidate.dateKey;
                     const candidatePending =
                       (allPendingRequestsByDate[candidate.dateKey]?.length ?? 0) > 0;
+                    const isCandidateLocked = !isMaster && candidatePending;
                     return (
                       <button
                         key={candidate.dateKey}
                         type="button"
+                        disabled={isCandidateLocked}
                         onClick={() => {
+                          if (isCandidateLocked) return;
                           setSelectedSwapDateKey(candidate.dateKey);
                           selectedSwapOpenedDoctorRef.current = candidate.currentDoctor;
                           if (error) setError(null);
                         }}
                         className={`flex min-h-[46px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
-                          isSelected
+                          isCandidateLocked
+                            ? 'cursor-not-allowed bg-slate-50/90 opacity-60'
+                            : isSelected
                             ? 'bg-violet-50 ring-1 ring-inset ring-violet-400'
                             : candidate.isHoliday
                             ? 'bg-rose-50/40 hover:bg-rose-50/80'
@@ -947,14 +942,18 @@ export function EditShiftModal({
                           {candidatePending && (
                             <span
                               className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
-                              title="วันนี้มีคำขอรออนุมัติอยู่"
+                              title="วันนี้มีคำขอรออนุมัติอยู่ กรุณาให้ Master พิจารณาก่อน"
                             >
                               <Clock className="h-2.5 w-2.5" />
-                              รอ
+                              รออนุมัติ
                             </span>
                           )}
                         </div>
-                        {isSelected ? (
+                        {isCandidateLocked ? (
+                          <span className="shrink-0 text-[10px] font-semibold text-amber-700">
+                            เลือกไม่ได้
+                          </span>
+                        ) : isSelected ? (
                           <span className="shrink-0 rounded-full bg-violet-600 px-2 py-0.5 text-[11px] font-semibold text-white">
                             เลือกแล้ว
                           </span>
@@ -1132,7 +1131,7 @@ export function EditShiftModal({
           <button
             type="submit"
             form="edit-shift-form"
-            disabled={saving}
+            disabled={saving || isBlockedByPending}
             className={`inline-flex min-h-[44px] flex-2 items-center justify-center gap-1.5 rounded-xl px-5 py-2 text-sm font-semibold text-white shadow-xs transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none ${
               isMaster
                 ? 'bg-emerald-600 hover:bg-emerald-700'

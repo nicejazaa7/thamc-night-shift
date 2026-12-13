@@ -5,6 +5,7 @@ import {
   buildNormalizedSwapPair,
   computeDoctorCounts,
   extractMedicalLicenseDigits,
+  findConflictingPendingRequest,
   findDriftedRequestLegs,
   getDefaultTargetMonth,
   getFixedDoctorForDate,
@@ -403,5 +404,53 @@ describe('scheduleEngine', () => {
         liveDoctor: 'ศุภวิทย์',
       },
     ]);
+  });
+
+  it('finds conflicting pending requests across both primary and swap target dates', () => {
+    const existing = [
+      {
+        id: 'pending-swap',
+        requestType: 'swap' as const,
+        monthKey: '2027-01',
+        dateKey: '2027-01-06',
+        weekday: 'Wed' as const,
+        fixedDoctor: 'อัศนี',
+        previousDoctor: 'อัศนี',
+        requestedDoctor: 'สรวิศ',
+        swapTarget: {
+          monthKey: '2027-01',
+          dateKey: '2027-01-13',
+          weekday: 'Wed' as const,
+          fixedDoctor: 'สรวิศ',
+          previousDoctor: 'สรวิศ',
+          requestedDoctor: 'อัศนี',
+        },
+        editorName: 'อัศนี',
+        medicalLicense: '12345',
+        status: 'pending' as const,
+        createdAt: '2026-12-13T03:00:00.000Z',
+      },
+      {
+        id: 'approved-old',
+        requestType: 'replace' as const,
+        monthKey: '2027-01',
+        dateKey: '2027-01-20',
+        weekday: 'Wed' as const,
+        fixedDoctor: 'อัศนี',
+        previousDoctor: 'อัศนี',
+        requestedDoctor: 'กัญจน์',
+        editorName: 'อัศนี',
+        medicalLicense: '12345',
+        status: 'approved' as const,
+        createdAt: '2026-12-13T02:00:00.000Z',
+      },
+    ];
+
+    expect(findConflictingPendingRequest(existing, ['2027-01-06'])?.id).toBe('pending-swap');
+    expect(findConflictingPendingRequest(existing, ['2027-01-12', '2027-01-13'])?.id).toBe(
+      'pending-swap'
+    );
+    expect(findConflictingPendingRequest(existing, ['2027-01-20'])).toBeNull();
+    expect(findConflictingPendingRequest(existing, ['2027-01-12'])).toBeNull();
   });
 });

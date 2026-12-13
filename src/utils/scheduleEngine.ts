@@ -383,6 +383,25 @@ export function indexPendingRequestsByDate(
   return map;
 }
 
+/**
+ * Returns the first pending request touching any of `dateKeys`, or null if none.
+ * Used to prevent submitting new requests on dates already waiting for Master review.
+ */
+export function findConflictingPendingRequest(
+  requests: ShiftChangeRequest[],
+  dateKeys: string[]
+): ShiftChangeRequest | null {
+  const targetSet = new Set(dateKeys);
+  for (const req of requests) {
+    if (req.status !== 'pending') continue;
+    if (targetSet.has(req.dateKey)) return req;
+    if (req.requestType === 'swap' && req.swapTarget && targetSet.has(req.swapTarget.dateKey)) {
+      return req;
+    }
+  }
+  return null;
+}
+
 export interface DateRequestGroup {
   dateKey: string;
   monthKey: string;

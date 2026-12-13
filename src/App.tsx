@@ -12,15 +12,19 @@ import {
   History,
   Inbox,
   KeyRound,
+  Lock,
+  LockOpen,
   Settings2,
   ShieldCheck,
   Stethoscope,
+  TimerReset,
 } from 'lucide-react';
 import { DEFAULT_FIXED_RULES, THAI_MONTH_SHORT } from './data/defaultRules';
 import type {
   ChangeLogEntry,
   FixedRulesConfig,
   MasterProfile,
+  PremierLockState,
   ShiftChangeRequest,
   ShiftOverride,
   SwapLegTarget,
@@ -34,9 +38,11 @@ import {
   getAllKnownDoctors,
   getDefaultTargetMonth,
   getPendingMonthKeys,
+  getPremierRemainingMinutes,
   getUpfrontMonths,
   indexPendingRequestsByDate,
   isBeforeMinMonth,
+  isPremierLockActive,
   parseMonthKey,
   shiftMonth,
 } from './utils/scheduleEngine';
@@ -69,6 +75,10 @@ export function App() {
 
   const [rules, setRules] = useState<FixedRulesConfig>(DEFAULT_FIXED_RULES);
   const [rulesLoaded, setRulesLoaded] = useState(false);
+  const [premierLock, setPremierLock] = useState<PremierLockState>({ enabled: false });
+  const [premierLoaded, setPremierLoaded] = useState(false);
+  const [premierBusy, setPremierBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [overrides, setOverrides] = useState<Record<string, ShiftOverride>>({});
   const [extraMonthOverrides, setExtraMonthOverrides] = useState<
     Record<string, Record<string, ShiftOverride>>
@@ -91,6 +101,10 @@ export function App() {
   const isMaster = Boolean(masterProfile);
   const monthKey = useMemo(() => formatMonthKey(year, monthIndex0), [year, monthIndex0]);
   const isMonthLoading = loadedOverridesMonthKey !== monthKey;
+  const isScheduleLoading = !rulesLoaded || isMonthLoading;
+  const isPremierActive = isPremierLockActive(premierLock, nowMs);
+  const premierRemainingMinutes = getPremierRemainingMinutes(premierLock, nowMs);
+  const isDoctorPremierLocked = !isMaster && isPremierActive;
 
   const showToast = useCallback(
     (message: string, variant: 'success' | 'error' = 'success') => {
@@ -133,6 +147,29 @@ export function App() {
     );
     return unsub;
   }, []);
+
+  // Subscribe to Premier Freeze Lock
+  useEffect(() => {
+    const unsub = storageService.subscribePremierLock(
+      (data) => {
+        setPremierLock(data);
+        setPremierLoaded(true);
+        setNowMs(Date.now());
+      },
+      (err) => setSyncError(err.message)
+    );
+    return unsub;
+  }, []);
+
+  // Tick every 15s only while Premier is enabled so countdown & 30-min auto-unlock update live
+  useEffect(() => {
+    if (!premierLock.enabled) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [premierLock.enabled, premierLock.expiresAtMs]);
 
   // Subscribe to Shift Change Requests
   useEffect(() => {
@@ -316,6 +353,41 @@ export function App() {
     selectMonth(next.year, next.monthIndex0);
   };
 
+  const reviewerLabel =
+    masterProfile?.name || masterProfile?.email || 'Master';
+
+  const refreshPremierActivity = useCallback(() => {
+    if (!isMaster || !isPremierActive) return;
+    void storageService.setPremierLock(true, reviewerLabel).catch(() => {});
+  }, [isMaster, isPremierActive, reviewerLabel]);
+
+  const handleSetPremier = async (enabled: boolean, isExtend = false) => {
+    if (!isMaster || premierBusy) return;
+    try {
+      setPremierBusy(true);
+      await storageService.setPremierLock(enabled, reviewerLabel);
+      setNowMs(Date.now());
+      if (enabled) {
+        showToast(
+          isExtend
+            ? 'ต่อเวลาโหมด Premier อีก 30 นาทีเรียบร้อย'
+            : 'เปิดโหมด Premier แล้ว — ล็อกคำขอจากแพทย์ชั่วคราว (ปลดล็อกอัตโนมัติใน 30 นาที)'
+        );
+      } else {
+        showToast('ปิดโหมด Premier แล้ว — แพทย์สามารถส่งคำขอเปลี่ยนเวรได้ตามปกติ');
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `ไม่สามารถเปลี่ยนสถานะ Premier ได้: ${err.message}`
+          : 'ไม่สามารถเปลี่ยนสถานะ Premier ได้',
+        'error'
+      );
+    } finally {
+      setPremierBusy(false);
+    }
+  };
+
   const handleSaveShift = async (payload: {
     newDoctor: string;
     editorName: string;
@@ -336,6 +408,7 @@ export function App() {
         medicalLicense: payload.medicalLicense,
         note: payload.note,
       });
+      refreshPremierActivity();
       showToast(
         `บันทึกการเปลี่ยนเวรวันที่ ${editingRow.dayOfMonth} เป็น ${payload.newDoctor} เรียบร้อย`
       );
@@ -374,6 +447,7 @@ export function App() {
         medicalLicense: payload.medicalLicense,
         note: payload.note,
       });
+      refreshPremierActivity();
       showToast(`บันทึกแลกเวร ${pairLabel} เรียบร้อย`);
     } else {
       await storageService.submitShiftRequest({
@@ -393,11 +467,9 @@ export function App() {
     }
   };
 
-  const reviewerLabel =
-    masterProfile?.name || masterProfile?.email || 'Master';
-
   const handleApproveRequest = async (req: ShiftChangeRequest) => {
     await storageService.approveShiftRequest(req.id, reviewerLabel);
+    refreshPremierActivity();
     if (req.requestType === 'swap' && req.swapTarget) {
       showToast(
         `อนุมัติแลกเวร ${formatThaiDateShort(req.dateKey)} ⇄ ${formatThaiDateShort(req.swapTarget.dateKey)} เรียบร้อย`
@@ -411,6 +483,7 @@ export function App() {
 
   const handleRejectRequest = async (req: ShiftChangeRequest, reason?: string) => {
     await storageService.rejectShiftRequest(req.id, reviewerLabel, reason);
+    refreshPremierActivity();
     if (req.requestType === 'swap' && req.swapTarget) {
       showToast(
         `ปฏิเสธคำขอแลกเวร ${formatThaiDateShort(req.dateKey)} ⇄ ${formatThaiDateShort(req.swapTarget.dateKey)} แล้ว`
@@ -421,8 +494,8 @@ export function App() {
   };
 
   const handleExportExcel = async () => {
-    if (isMonthLoading) {
-      showToast('กรุณารอข้อมูลเดือนนี้โหลดเสร็จก่อนส่งออกไฟล์', 'error');
+    if (isScheduleLoading) {
+      showToast('กรุณารอข้อมูลตารางเวรโหลดเสร็จก่อนส่งออกไฟล์', 'error');
       return;
     }
     try {
@@ -499,6 +572,32 @@ export function App() {
               )}
             </span>
 
+            {/* Master Premier Freeze Toggle */}
+            {isMaster && (
+              <button
+                type="button"
+                onClick={() => void handleSetPremier(!isPremierActive)}
+                disabled={premierBusy || !premierLoaded}
+                title={
+                  isPremierActive
+                    ? 'ปิดโหมด Premier เพื่อเปิดรับคำขอจากแพทย์'
+                    : 'เปิดโหมด Premier เพื่อล็อกคำขอจากแพทย์ชั่วคราว (30 นาที)'
+                }
+                className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60 sm:min-h-[40px] sm:px-3 ${
+                  isPremierActive
+                    ? 'bg-amber-500 text-white shadow-xs hover:bg-amber-600'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {isPremierActive ? (
+                  <Lock className="h-3.5 w-3.5" />
+                ) : (
+                  <LockOpen className="h-3.5 w-3.5 text-slate-500" />
+                )}
+                <span>Premier</span>
+              </button>
+            )}
+
             {/* Master Auth Button */}
             <button
               type="button"
@@ -513,7 +612,7 @@ export function App() {
               {isMaster ? (
                 <>
                   <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                  <span>Master</span>
+                  <span className="hidden sm:inline">Master</span>
                 </>
               ) : (
                 <>
@@ -527,7 +626,7 @@ export function App() {
             <button
               type="button"
               onClick={handleExportExcel}
-              disabled={exporting || isMonthLoading}
+              disabled={exporting || isScheduleLoading}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700 active:scale-95 disabled:opacity-60 sm:min-h-[40px] sm:px-3.5 sm:text-sm"
             >
               <Download className="h-4 w-4" />
@@ -621,6 +720,62 @@ export function App() {
           </div>
         )}
 
+        {/* Prominent Premier Freeze Mode Banner */}
+        {isPremierActive && (
+          isMaster ? (
+            <div className="flex flex-col justify-between gap-3 rounded-2xl bg-amber-50 px-4 py-3.5 text-sm text-amber-950 shadow-xs ring-2 ring-amber-400 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-2.5">
+                <Lock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div>
+                  <p className="font-bold text-amber-950">
+                    โหมด Premier กำลังเปิดใช้งาน — ล็อกไม่ให้แพทย์ส่งคำขอชั่วคราว
+                  </p>
+                  <p className="mt-0.5 text-xs text-amber-800">
+                    {premierRemainingMinutes > 0
+                      ? `ปลดล็อกอัตโนมัติในอีก ${premierRemainingMinutes} นาที (รีเซ็ตอัตโนมัติเมื่อ Master แก้ไขหรืออนุมัติเวร)`
+                      : 'กรุณากดปิดโหมด Premier เมื่อปรับปรุงตารางเวรเสร็จ'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSetPremier(true, true)}
+                  disabled={premierBusy}
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <TimerReset className="h-3.5 w-3.5" />
+                  +30 นาที
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSetPremier(false)}
+                  disabled={premierBusy}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-amber-700 disabled:opacity-50"
+                >
+                  <LockOpen className="h-3.5 w-3.5" />
+                  ปิดโหมด Premier
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 px-4 py-3.5 text-sm text-amber-950 shadow-xs ring-1 ring-amber-300">
+              <Lock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div>
+                <p className="font-bold text-amber-950">
+                  Master กำลังปรับปรุงตารางเวร (โหมด Premier)
+                </p>
+                <p className="mt-0.5 text-xs text-amber-800">
+                  ปิดรับคำขอเปลี่ยนเวร/แลกเวรชั่วคราว กรุณารอสักครู่แล้วลองใหม่อีกครั้ง
+                  {premierRemainingMinutes > 0
+                    ? ` (เปิดรับอัตโนมัติภายใน ${premierRemainingMinutes} นาที)`
+                    : ''}
+                </p>
+              </div>
+            </div>
+          )
+        )}
+
         {/* Month Selector Bar */}
         {showMonthBar && (
           <div className="space-y-3 rounded-2xl bg-white px-3.5 py-3 shadow-xs ring-1 ring-slate-200 sm:px-4 sm:py-3.5">
@@ -682,7 +837,8 @@ export function App() {
             rows={rows}
             regularDoctors={rules.regularDoctors}
             isMaster={isMaster}
-            isLoading={isMonthLoading}
+            isLoading={isScheduleLoading || !premierLoaded}
+            isPremierLocked={isDoctorPremierLocked}
             pendingRequestsByDate={pendingRequestsByDate}
             onEditRow={(row) => setEditingDateKey(row.dateKey)}
             onViewDayLog={handleViewDayLog}
@@ -723,6 +879,7 @@ export function App() {
             onOpenMasterLogin={() => setMasterModalOpen(true)}
             onSaveRules={async (updated) => {
               await storageService.saveFixedRules(updated);
+              refreshPremierActivity();
               showToast('บันทึกตาราง Fix และรายชื่อแพทย์เรียบร้อย');
             }}
           />
@@ -737,6 +894,7 @@ export function App() {
         currentMonthRows={rows}
         rules={rules}
         isMaster={isMaster}
+        isPremierLocked={isDoctorPremierLocked}
         masterProfile={masterProfile}
         allPendingRequestsByDate={pendingRequestsByDate}
         regularDoctors={knownDoctors.regular}

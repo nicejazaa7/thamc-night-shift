@@ -10,10 +10,12 @@ import {
   getDefaultTargetMonth,
   getFixedDoctorForDate,
   getPendingMonthKeys,
+  getPremierRemainingMinutes,
   getUpfrontMonths,
   getWeekdayOccurrence,
   groupPendingRequestsByDate,
   indexPendingRequestsByDate,
+  isPremierLockActive,
   isValidMedicalLicense,
   normalizeFixedRules,
 } from './scheduleEngine';
@@ -452,5 +454,24 @@ describe('scheduleEngine', () => {
     );
     expect(findConflictingPendingRequest(existing, ['2027-01-20'])).toBeNull();
     expect(findConflictingPendingRequest(existing, ['2027-01-12'])).toBeNull();
+  });
+
+  it('evaluates Premier lock active state and 30-min auto-unlock countdown', () => {
+    const baseMs = 1_800_000_000_000;
+    const lock = { enabled: true, expiresAtMs: baseMs + 30 * 60_000 };
+
+    expect(isPremierLockActive(null, baseMs)).toBe(false);
+    expect(isPremierLockActive({ enabled: false, expiresAtMs: baseMs + 60_000 }, baseMs)).toBe(false);
+    expect(isPremierLockActive(lock, baseMs)).toBe(true);
+    expect(getPremierRemainingMinutes(lock, baseMs)).toBe(30);
+
+    // 10 seconds before expiry -> still active, rounds up to 1 minute remaining
+    expect(isPremierLockActive(lock, lock.expiresAtMs - 10_000)).toBe(true);
+    expect(getPremierRemainingMinutes(lock, lock.expiresAtMs - 10_000)).toBe(1);
+
+    // At exact expiry and after -> automatically unlocked
+    expect(isPremierLockActive(lock, lock.expiresAtMs)).toBe(false);
+    expect(getPremierRemainingMinutes(lock, lock.expiresAtMs)).toBe(0);
+    expect(isPremierLockActive(lock, lock.expiresAtMs + 1)).toBe(false);
   });
 });

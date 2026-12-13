@@ -15,12 +15,35 @@ import type {
   DoctorShiftCount,
   FixedRulesConfig,
   FixedScheduleMatrix,
+  PremierLockState,
   ScheduleDayRow,
   ShiftChangeRequest,
   ShiftOverride,
   SwapLegTarget,
   WeekdayKey,
 } from '../types/schedule';
+
+export const PREMIER_INACTIVITY_MS = 30 * 60 * 1000;
+
+export function isPremierLockActive(
+  lock: PremierLockState | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!lock || !lock.enabled) return false;
+  if (typeof lock.expiresAtMs === 'number' && lock.expiresAtMs <= nowMs) {
+    return false;
+  }
+  return true;
+}
+
+export function getPremierRemainingMinutes(
+  lock: PremierLockState | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!isPremierLockActive(lock, nowMs)) return 0;
+  if (typeof lock?.expiresAtMs !== 'number') return 0;
+  return Math.max(1, Math.ceil((lock.expiresAtMs - nowMs) / 60_000));
+}
 
 export const LICENSE_REGEX = /^\d{5}$/;
 

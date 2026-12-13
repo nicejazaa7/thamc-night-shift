@@ -19,6 +19,7 @@ import type {
   ChangeLogEntry,
   CreateShiftRequestInput,
   FixedRulesConfig,
+  PremierLockState,
   SaveDirectSwapInput,
   SaveShiftChangeInput,
   ShiftChangeRequest,
@@ -26,9 +27,11 @@ import type {
   SwapLegTarget,
 } from '../types/schedule';
 import {
+  PREMIER_INACTIVITY_MS,
   findConflictingPendingRequest,
   formatThaiDateShort,
   getFixedDoctorForDate,
+  isPremierLockActive,
   parseDateKey,
 } from '../utils/scheduleEngine';
 import { db, isFirebaseConfigured } from './firebase';
@@ -59,6 +62,29 @@ function formatStaleSwapError(
   return `ไม่สามารถอนุมัติแลกเวรได้ เนื่องจากตารางเวรเปลี่ยนแปลงแล้ว: ${details} กรุณาปฏิเสธคำขอนี้และส่งคำขอแลกเวรใหม่ตามตารางล่าสุด`;
 }
 
+const PREMIER_LOCKED_ERROR =
+  'Master กำลังเปิดโหมด Premier เพื่อปรับปรุงตารางเวรชั่วคราว กรุณารอสักครู่แล้วลองใหม่อีกครั้ง';
+
+function resolvePremierLock(raw?: Partial<PremierLockState> | null): PremierLockState {
+  if (!raw || raw.enabled !== true) {
+    return {
+      enabled: false,
+      updatedAt: raw?.updatedAt,
+      updatedBy: raw?.updatedBy,
+    };
+  }
+  return {
+    enabled: true,
+    expiresAtMs: typeof raw.expiresAtMs === 'number' ? raw.expiresAtMs : undefined,
+    updatedAt: raw.updatedAt,
+    updatedBy: raw.updatedBy,
+  };
+}
+
+function formatAlreadyAssignedError(dateKey: string, doctor: string): string {
+  return `ไม่สามารถอนุมัติได้ เนื่องจากวันที่ ${formatThaiDateShort(dateKey)} เป็น ${doctor} อยู่แล้ว กรุณาปฏิเสธคำขอนี้แทน`;
+}
+
 export type Unsubscribe = () => void;
 
 export interface ShiftStorageService {
@@ -82,6 +108,11 @@ export interface ShiftStorageService {
     onData: (rules: FixedRulesConfig) => void,
     onError: (err: Error) => void
   ): Unsubscribe;
+  subscribePremierLock(
+    onData: (lock: PremierLockState) => void,
+    onError: (err: Error) => void
+  ): Unsubscribe;
+  setPremierLock(enabled: boolean, actorLabel: string): Promise<void>;
   submitShiftRequest(input: CreateShiftRequestInput): Promise<void>;
   approveShiftRequest(
     requestId: string,
@@ -246,6 +277,43 @@ const firebaseStorage: ShiftStorageService = {
     );
   },
 
+  subscribePremierLock(onData, onError) {
+    if (!db) {
+      onError(new Error('Firestore is not initialized'));
+      return () => {};
+    }
+    const ref = doc(db, 'config', 'premier');
+    return onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) {
+          onData({ enabled: false });
+          return;
+        }
+        onData(resolvePremierLock(snap.data() as Partial<PremierLockState>));
+      },
+      (err) => onError(err)
+    );
+  },
+
+  async setPremierLock(enabled, actorLabel) {
+    if (!db) throw new Error('Firestore is not initialized');
+    const nowMs = Date.now();
+    const payload: PremierLockState = enabled
+      ? {
+          enabled: true,
+          expiresAtMs: nowMs + PREMIER_INACTIVITY_MS,
+          updatedAt: new Date(nowMs).toISOString(),
+          updatedBy: actorLabel,
+        }
+      : {
+          enabled: false,
+          updatedAt: new Date(nowMs).toISOString(),
+          updatedBy: actorLabel,
+        };
+    await setDoc(doc(db, 'config', 'premier'), payload);
+  },
+
   async submitShiftRequest(input) {
     if (!db) throw new Error('Firestore is not initialized');
     const now = new Date().toISOString();
@@ -254,6 +322,15 @@ const firebaseStorage: ShiftStorageService = {
     const cleanedLicense = input.medicalLicense.trim();
     const cleanedNote = input.note?.trim() || '';
     const isSwap = input.requestType === 'swap' && Boolean(input.swapTarget);
+
+    // Block submitting while Master's Premier freeze mode is active
+    const premierSnap = await getDoc(doc(db, 'config', 'premier'));
+    if (
+      premierSnap.exists() &&
+      isPremierLockActive(resolvePremierLock(premierSnap.data() as Partial<PremierLockState>))
+    ) {
+      throw new Error(PREMIER_LOCKED_ERROR);
+    }
 
     // Block submitting on any date that already has a pending request awaiting Master
     const requestedDateKeys =
@@ -300,7 +377,23 @@ const firebaseStorage: ShiftStorageService = {
       ...(cleanedNote ? { note: cleanedNote } : {}),
     };
 
-    await addDoc(collection(db, 'shiftRequests'), payload);
+    try {
+      await addDoc(collection(db, 'shiftRequests'), payload);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'permission-denied') {
+        const latestPremier = await getDoc(doc(db, 'config', 'premier')).catch(() => null);
+        if (
+          latestPremier?.exists() &&
+          isPremierLockActive(
+            resolvePremierLock(latestPremier.data() as Partial<PremierLockState>)
+          )
+        ) {
+          throw new Error(PREMIER_LOCKED_ERROR);
+        }
+      }
+      throw err;
+    }
   },
 
   async approveShiftRequest(requestId, reviewerLabel, reviewNote) {
@@ -369,7 +462,8 @@ const firebaseStorage: ShiftStorageService = {
         return { leg, liveFixedDoctor, livePrevDoctor };
       });
 
-      // Safeguard: block approving stale swap requests when either date has already changed
+      // Safeguard: block approving stale swap requests when either date has already changed,
+      // and block no-op single-day approvals when the requested doctor is already assigned.
       if (isSwap) {
         const drifted = legLiveState
           .filter(({ leg, livePrevDoctor }) => livePrevDoctor !== leg.previousDoctor)
@@ -380,6 +474,13 @@ const firebaseStorage: ShiftStorageService = {
           }));
         if (drifted.length > 0) {
           throw new Error(formatStaleSwapError(drifted));
+        }
+      } else {
+        const { leg, livePrevDoctor } = legLiveState[0];
+        if (livePrevDoctor === leg.requestedDoctor) {
+          throw new Error(
+            formatAlreadyAssignedError(leg.dateKey, leg.requestedDoctor)
+          );
         }
       }
 
@@ -681,6 +782,7 @@ const LOCAL_SCHEDULES_KEY = 'thamc_shift_schedules_v1';
 const LOCAL_LOGS_KEY = 'thamc_shift_logs_v1';
 const LOCAL_REQUESTS_KEY = 'thamc_shift_requests_v1';
 const LOCAL_RULES_KEY = 'thamc_shift_rules_v1';
+const LOCAL_PREMIER_KEY = 'thamc_shift_premier_v1';
 const listeners = new Set<() => void>();
 
 function notifyLocal() {
@@ -718,6 +820,16 @@ function readLocalRules(): FixedRulesConfig {
     return { ...DEFAULT_FIXED_RULES, ...JSON.parse(raw) };
   } catch {
     return DEFAULT_FIXED_RULES;
+  }
+}
+
+function readLocalPremierLock(): PremierLockState {
+  try {
+    const raw = localStorage.getItem(LOCAL_PREMIER_KEY);
+    if (!raw) return { enabled: false };
+    return resolvePremierLock(JSON.parse(raw) as Partial<PremierLockState>);
+  } catch {
+    return { enabled: false };
   }
 }
 
@@ -778,7 +890,38 @@ const localStorageService: ShiftStorageService = {
     };
   },
 
+  subscribePremierLock(onData) {
+    const emit = () => onData(readLocalPremierLock());
+    emit();
+    listeners.add(emit);
+    return () => {
+      listeners.delete(emit);
+    };
+  },
+
+  async setPremierLock(enabled, actorLabel) {
+    const nowMs = Date.now();
+    const payload: PremierLockState = enabled
+      ? {
+          enabled: true,
+          expiresAtMs: nowMs + PREMIER_INACTIVITY_MS,
+          updatedAt: new Date(nowMs).toISOString(),
+          updatedBy: actorLabel,
+        }
+      : {
+          enabled: false,
+          updatedAt: new Date(nowMs).toISOString(),
+          updatedBy: actorLabel,
+        };
+    localStorage.setItem(LOCAL_PREMIER_KEY, JSON.stringify(payload));
+    notifyLocal();
+  },
+
   async submitShiftRequest(input) {
+    if (isPremierLockActive(readLocalPremierLock())) {
+      throw new Error(PREMIER_LOCKED_ERROR);
+    }
+
     const now = new Date().toISOString();
     const cleanedNote = input.note?.trim() || '';
     const isSwap = input.requestType === 'swap' && Boolean(input.swapTarget);
@@ -811,7 +954,14 @@ const localStorageService: ShiftStorageService = {
       medicalLicense: input.medicalLicense.trim(),
       status: 'pending',
       createdAt: now,
-      ...(isSwap && input.swapTarget ? { swapTarget: input.swapTarget } : {}),
+      ...(isSwap && input.swapTarget
+        ? {
+            swapTarget: {
+              ...input.swapTarget,
+              requestedDoctor: input.swapTarget.requestedDoctor.trim(),
+            },
+          }
+        : {}),
       ...(cleanedNote ? { note: cleanedNote } : {}),
     });
     localStorage.setItem(LOCAL_REQUESTS_KEY, JSON.stringify(requests));
@@ -832,11 +982,19 @@ const localStorageService: ShiftStorageService = {
       weekday: req.weekday,
       fixedDoctor: req.fixedDoctor,
       previousDoctor: req.previousDoctor,
-      requestedDoctor: req.requestedDoctor,
+      requestedDoctor: req.requestedDoctor.trim(),
     };
     const isSwap = req.requestType === 'swap' && Boolean(req.swapTarget);
     const legs: SwapLegTarget[] =
-      isSwap && req.swapTarget ? [primaryLeg, req.swapTarget] : [primaryLeg];
+      isSwap && req.swapTarget
+        ? [
+            primaryLeg,
+            {
+              ...req.swapTarget,
+              requestedDoctor: req.swapTarget.requestedDoctor.trim(),
+            },
+          ]
+        : [primaryLeg];
 
     const schedules = readLocalSchedules();
     const logs = readLocalLogs();
@@ -859,6 +1017,13 @@ const localStorageService: ShiftStorageService = {
         }));
       if (drifted.length > 0) {
         throw new Error(formatStaleSwapError(drifted));
+      }
+    } else {
+      const { leg, livePrevDoctor } = legLiveState[0];
+      if (livePrevDoctor === leg.requestedDoctor) {
+        throw new Error(
+          formatAlreadyAssignedError(leg.dateKey, leg.requestedDoctor)
+        );
       }
     }
 
@@ -986,7 +1151,16 @@ const localStorageService: ShiftStorageService = {
     const cleanedEditor = input.editorName.trim();
     const cleanedLicense = input.medicalLicense.trim();
     const cleanedNote = input.note?.trim() || '';
-    const legs = [input.firstLeg, input.secondLeg];
+    const legs: SwapLegTarget[] = [
+      {
+        ...input.firstLeg,
+        requestedDoctor: input.firstLeg.requestedDoctor.trim(),
+      },
+      {
+        ...input.secondLeg,
+        requestedDoctor: input.secondLeg.requestedDoctor.trim(),
+      },
+    ];
 
     const schedules = readLocalSchedules();
     const logs = readLocalLogs();

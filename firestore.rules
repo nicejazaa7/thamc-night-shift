@@ -7,6 +7,13 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
+    function isPremierLocked() {
+      return exists(/databases/$(database)/documents/config/premier)
+        && get(/databases/$(database)/documents/config/premier).data.enabled == true
+        && (!('expiresAtMs' in get(/databases/$(database)/documents/config/premier).data)
+          || get(/databases/$(database)/documents/config/premier).data.expiresAtMs > request.time.toMillis());
+    }
+
     // Master allowlist — managed strictly in Firebase Console
     match /admins/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
@@ -27,7 +34,8 @@ service cloud.firestore {
     // Doctor shift-change requests: login-free create (pending only), Master-only review
     match /shiftRequests/{requestId} {
       allow read: if true;
-      allow create: if request.resource.data.keys().hasAll([
+      allow create: if !isPremierLocked()
+        && request.resource.data.keys().hasAll([
           'monthKey',
           'dateKey',
           'weekday',
@@ -144,21 +152,28 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Editable fixed-rule matrix and roster (Master write only, with schema checks)
+    // Editable fixed-rule matrix, roster, and Premier freeze lock (Master write only)
     match /config/{docId} {
       allow read: if true;
       allow create, update: if isMaster()
-        && docId == 'fixedRules'
-        && request.resource.data.keys().hasAll([
-          'matrix',
-          'regularDoctors',
-          'partTimeDoctors',
-          'tuesdaySplitDay15'
-        ])
-        && request.resource.data.matrix is map
-        && request.resource.data.regularDoctors is list
-        && request.resource.data.partTimeDoctors is list
-        && request.resource.data.tuesdaySplitDay15 is bool;
+        && (
+          (docId == 'fixedRules'
+            && request.resource.data.keys().hasAll([
+              'matrix',
+              'regularDoctors',
+              'partTimeDoctors',
+              'tuesdaySplitDay15'
+            ])
+            && request.resource.data.matrix is map
+            && request.resource.data.regularDoctors is list
+            && request.resource.data.partTimeDoctors is list
+            && request.resource.data.tuesdaySplitDay15 is bool)
+          || (docId == 'premier'
+            && request.resource.data.keys().hasAll(['enabled'])
+            && request.resource.data.enabled is bool
+            && (!('expiresAtMs' in request.resource.data)
+              || request.resource.data.expiresAtMs is int))
+        );
       allow delete: if false;
     }
   }

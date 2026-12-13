@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Loader2,
+  Lock,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -47,6 +48,7 @@ interface EditShiftModalProps {
   currentMonthRows: ScheduleDayRow[];
   rules: FixedRulesConfig;
   isMaster: boolean;
+  isPremierLocked: boolean;
   masterProfile: MasterProfile | null;
   allPendingRequestsByDate: Record<string, ShiftChangeRequest[]>;
   regularDoctors: string[];
@@ -187,6 +189,7 @@ export function EditShiftModal({
   currentMonthRows,
   rules,
   isMaster,
+  isPremierLocked,
   masterProfile,
   allPendingRequestsByDate,
   regularDoctors,
@@ -196,7 +199,7 @@ export function EditShiftModal({
   onSaveReplace,
   onSaveSwap,
 }: EditShiftModalProps) {
-  const [mode, setMode] = useState<'replace' | 'swap'>('replace');
+  const [mode, setMode] = useState<'swap' | 'replace'>('swap');
   const [newDoctor, setNewDoctor] = useState('');
   const [editorName, setEditorName] = useState('');
   const [medicalLicense, setMedicalLicense] = useState('');
@@ -214,6 +217,7 @@ export function EditShiftModal({
   >({});
   const [swapMonthLoadError, setSwapMonthLoadError] = useState<string | null>(null);
   const [swapRetryNonce, setSwapRetryNonce] = useState(0);
+  const [, setDriftAckVersion] = useState(0);
 
   const openedDoctorRef = useRef<string | null>(null);
   const selectedSwapOpenedDoctorRef = useRef<string | null>(null);
@@ -227,7 +231,7 @@ export function EditShiftModal({
     if (rowDateKey && row) {
       openedDoctorRef.current = row.currentDoctor;
       selectedSwapOpenedDoctorRef.current = null;
-      setMode('replace');
+      setMode('swap');
       setNewDoctor('');
       setEditorName(isMaster && masterProfile?.name ? masterProfile.name : '');
       setMedicalLicense(
@@ -240,6 +244,7 @@ export function EditShiftModal({
       setSelectedSwapDateKey(null);
       setOtherMonthOverrides({});
       setSwapMonthLoadError(null);
+      setDriftAckVersion(0);
       setError(null);
       setSaving(false);
     } else {
@@ -248,6 +253,7 @@ export function EditShiftModal({
       setOtherMonthOverrides({});
       setSelectedSwapDateKey(null);
       setSwapMonthLoadError(null);
+      setDriftAckVersion(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowDateKey, isMaster]);
@@ -387,6 +393,12 @@ export function EditShiftModal({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
   }, [eligibleSwapRows]);
 
+  useEffect(() => {
+    if (swapDoctorFilter !== 'ALL' && !swapFilterDoctors.includes(swapDoctorFilter)) {
+      setSwapDoctorFilter('ALL');
+    }
+  }, [swapDoctorFilter, swapFilterDoctors]);
+
   const visibleSwapRows = useMemo(() => {
     if (swapDoctorFilter === 'ALL') return eligibleSwapRows;
     return eligibleSwapRows.filter((r) => r.currentDoctor === swapDoctorFilter);
@@ -437,6 +449,7 @@ export function EditShiftModal({
   const licenseValid = isValidMedicalLicense(medicalLicense);
   const hasPendingConflict = conflictingPendingRequests.length > 0;
   const isBlockedByPending = !isMaster && hasPendingConflict;
+  const isBlockedByPremier = !isMaster && isPremierLocked;
   const liveDoctorChanged =
     openedDoctorRef.current !== null &&
     openedDoctorRef.current !== row.currentDoctor;
@@ -445,6 +458,16 @@ export function EditShiftModal({
     selectedSwapRow !== null &&
     selectedSwapOpenedDoctorRef.current !== null &&
     selectedSwapOpenedDoctorRef.current !== selectedSwapRow.currentDoctor;
+  const hasLiveDrift = liveDoctorChanged || liveSwapPartnerChanged;
+
+  const handleAcknowledgeLiveDrift = () => {
+    openedDoctorRef.current = row.currentDoctor;
+    if (selectedSwapRow) {
+      selectedSwapOpenedDoctorRef.current = selectedSwapRow.currentDoctor;
+    }
+    setError(null);
+    setDriftAckVersion((v) => v + 1);
+  };
 
   const swapPairResult =
     mode === 'swap' && selectedSwapRow
@@ -501,8 +524,16 @@ export function EditShiftModal({
       setError('กรุณาระบุเลขที่ใบประกอบวิชาชีพเวชกรรมเป็นตัวเลข 5 หลัก');
       return;
     }
+    if (isBlockedByPremier) {
+      setError('Master กำลังเปิดโหมด Premier เพื่อปรับปรุงตารางเวรชั่วคราว กรุณารอสักครู่แล้วลองใหม่');
+      return;
+    }
     if (isBlockedByPending) {
       setError('วันที่เลือกมีคำขอเปลี่ยนเวรรออนุมัติอยู่แล้ว กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน');
+      return;
+    }
+    if (hasLiveDrift) {
+      setError('ตารางเวรเพิ่งถูกอัปเดตขณะเปิดหน้าต่างนี้ กรุณาตรวจสอบข้อมูลล่าสุดและกด "รับทราบและใช้ข้อมูลล่าสุด" ก่อนบันทึก');
       return;
     }
 
@@ -535,7 +566,9 @@ export function EditShiftModal({
   };
 
   // Only show inline amber warning for genuine blockers, not untouched fields
-  const validationHint = isBlockedByPending
+  const validationHint = isBlockedByPremier
+    ? 'Master กำลังเปิดโหมด Premier — ปิดรับคำขอเปลี่ยนเวรชั่วคราว กรุณารอสักครู่'
+    : isBlockedByPending
     ? 'วันที่เลือกมีคำขอรออนุมัติอยู่แล้ว — กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน'
     : mode === 'replace' && trimmedDoctor && isUnchanged
     ? 'ชื่อแพทย์นี้ตรงกับแพทย์ปัจจุบันในตารางแล้ว'
@@ -598,22 +631,8 @@ export function EditShiftModal({
           onSubmit={handleSubmit}
           className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6"
         >
-          {/* Mode Toggle: Replace vs Swap */}
+          {/* Mode Toggle: Swap (default) vs Replace */}
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('replace');
-                setError(null);
-              }}
-              className={`min-h-[42px] rounded-lg px-2 py-2 text-xs font-semibold transition sm:text-sm ${
-                mode === 'replace'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              เปลี่ยนเวร / อยู่แทน
-            </button>
             <button
               type="button"
               onClick={() => {
@@ -628,6 +647,20 @@ export function EditShiftModal({
             >
               <ArrowLeftRight className="h-4 w-4" />
               <span>แลกเวร</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('replace');
+                setError(null);
+              }}
+              className={`min-h-[42px] rounded-lg px-2 py-2 text-xs font-semibold transition sm:text-sm ${
+                mode === 'replace'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              เปลี่ยนเวร / อยู่แทน
             </button>
           </div>
 
@@ -647,6 +680,16 @@ export function EditShiftModal({
               <Clock className="h-4 w-4 shrink-0 text-amber-600" />
               <span>
                 คำขอจะแสดงสถานะ <strong>รออนุมัติ</strong> บนตาราง และจะมีผลเมื่อ Master กดยืนยัน
+              </span>
+            </div>
+          )}
+
+          {/* Premier Freeze Lock Warning for Doctors */}
+          {isBlockedByPremier && (
+            <div className="flex items-start gap-2 rounded-xl bg-amber-100 px-3.5 py-2.5 text-xs font-semibold text-amber-950 ring-1 ring-amber-400">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <span>
+                Master กำลังเปิดโหมด Premier เพื่อปรับปรุงตารางเวรชั่วคราว ไม่สามารถส่งคำขอได้ในขณะนี้ กรุณารอสักครู่
               </span>
             </div>
           )}
@@ -1108,17 +1151,45 @@ export function EditShiftModal({
           </div>
         </form>
 
-        {/* Always-visible Error or Inline Validation Hint above Sticky Footer */}
-        {(error || validationHint) && (
-          <div className="shrink-0 border-t border-slate-100 bg-white px-5 pt-2.5 sm:px-6">
+        {/* Always-visible Error, Live Drift Gate, or Inline Validation Hint above Sticky Footer */}
+        {(error || hasLiveDrift || validationHint) && (
+          <div className="shrink-0 space-y-2 border-t border-slate-100 bg-white px-5 pt-2.5 sm:px-6">
+            {hasLiveDrift && (
+              <div className="space-y-2 rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950 ring-1 ring-amber-300">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <div className="space-y-0.5">
+                    {liveDoctorChanged && (
+                      <p>
+                        เวรวันที่ {formatThaiDateShort(row.dateKey)} เพิ่งเปลี่ยนเป็น{' '}
+                        <strong>{row.currentDoctor}</strong> ขณะเปิดหน้าต่างนี้
+                      </p>
+                    )}
+                    {liveSwapPartnerChanged && selectedSwapRow && (
+                      <p>
+                        เวรวันที่ {formatThaiDateShort(selectedSwapRow.dateKey)} เพิ่งเปลี่ยนเป็น{' '}
+                        <strong>{selectedSwapRow.currentDoctor}</strong> ขณะเปิดหน้าต่างนี้
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAcknowledgeLiveDrift}
+                  className="inline-flex min-h-[36px] w-full items-center justify-center rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700 active:scale-[0.99]"
+                >
+                  รับทราบและใช้ข้อมูลล่าสุด
+                </button>
+              </div>
+            )}
             {error ? (
               <div className="flex items-start gap-2 rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 ring-1 ring-rose-200 sm:text-sm">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
-            ) : (
+            ) : validationHint ? (
               <p className="text-xs font-medium text-amber-700">{validationHint}</p>
-            )}
+            ) : null}
           </div>
         )}
 
@@ -1135,7 +1206,7 @@ export function EditShiftModal({
           <button
             type="submit"
             form="edit-shift-form"
-            disabled={saving || isBlockedByPending}
+            disabled={saving || isBlockedByPending || isBlockedByPremier || hasLiveDrift}
             className={`inline-flex min-h-[44px] flex-2 items-center justify-center gap-1.5 rounded-xl px-5 py-2 text-sm font-semibold text-white shadow-xs transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none ${
               isMaster
                 ? 'bg-emerald-600 hover:bg-emerald-700'

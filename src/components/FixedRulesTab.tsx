@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
@@ -40,6 +40,14 @@ export function FixedRulesTab({
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isMaster) {
+      setEditing(false);
+      setConfirmingReset(false);
+      setError(null);
+    }
+  }, [isMaster]);
 
   const startEdit = () => {
     setDraftMatrix(JSON.parse(JSON.stringify(rules.matrix)));
@@ -279,6 +287,7 @@ export function FixedRulesTab({
                           ) : (
                             <input
                               type="text"
+                              maxLength={80}
                               value={activeMatrix[wk][day]}
                               onChange={(e) => handleCellChange(wk, day, e.target.value)}
                               className="w-full min-w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-center text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:min-w-20 sm:py-1 sm:text-xs"
@@ -359,6 +368,7 @@ export function FixedRulesTab({
           <div className="mt-3 flex max-w-sm gap-2">
             <input
               type="text"
+              maxLength={80}
               value={newPartTimeName}
               onChange={(e) => setNewPartTimeName(e.target.value)}
               onKeyDown={(e) => {

@@ -112,19 +112,34 @@ export function PendingRequestsTab({
       groupDateKey?: string;
     }
   ) => {
-    const isBusy = busyId === entry.id;
+    const isThisCardBusy = busyId === entry.id;
+    const isAnyBusy = busyId !== null;
     const isRejectOpen = rejectingId === entry.id;
     const isDriftConfirmOpen = confirmingDriftId === entry.id;
     const isSwap = entry.requestType === 'swap' && Boolean(entry.swapTarget);
     const groupedMultiple = options?.groupedMultiple ?? false;
 
+    // Gate drift & approval controls until live schedule data has loaded for every leg
+    const isLiveStateLoaded =
+      entry.status !== 'pending' ||
+      (Boolean(liveDoctorByDate[entry.dateKey]) &&
+        (!isSwap ||
+          !entry.swapTarget ||
+          Boolean(liveDoctorByDate[entry.swapTarget.dateKey])));
+
     // Detect live schedule drift on either leg (across all subscribed pending months)
     const driftedLegs =
-      entry.status === 'pending'
+      entry.status === 'pending' && isLiveStateLoaded
         ? findDriftedRequestLegs(entry, liveDoctorByDate)
         : [];
     const hasDrifted = driftedLegs.length > 0;
     const isStaleSwap = isSwap && hasDrifted;
+    const isAlreadyApplied =
+      !isSwap &&
+      entry.status === 'pending' &&
+      isLiveStateLoaded &&
+      liveDoctorByDate[entry.dateKey] === entry.requestedDoctor.trim();
+    const isApproveBlocked = !isLiveStateLoaded || isStaleSwap || isAlreadyApplied;
     const driftedNotes = driftedLegs.map(
       (d) =>
         `${formatThaiDateShort(d.dateKey)} ปัจจุบันเปลี่ยนเป็น ${d.liveDoctor} แล้ว (เดิม ${d.expectedDoctor})`
@@ -276,14 +291,14 @@ export function PendingRequestsTab({
             {driftedNotes.length > 0 && (
               <div
                 className={`flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ring-1 ${
-                  isStaleSwap
+                  isStaleSwap || isAlreadyApplied
                     ? 'bg-rose-50 text-rose-900 ring-rose-300'
                     : 'bg-amber-50 text-amber-900 ring-amber-200'
                 }`}
               >
                 <AlertTriangle
                   className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                    isStaleSwap ? 'text-rose-600' : 'text-amber-600'
+                    isStaleSwap || isAlreadyApplied ? 'text-rose-600' : 'text-amber-600'
                   }`}
                 />
                 <div className="space-y-0.5">
@@ -291,6 +306,11 @@ export function PendingRequestsTab({
                   {isStaleSwap && (
                     <div className="font-semibold text-rose-800">
                       ข้อมูลเวรเปลี่ยนแล้ว กรุณาปฏิเสธและส่งคำขอแลกเวรใหม่ตามตารางล่าสุด
+                    </div>
+                  )}
+                  {isAlreadyApplied && (
+                    <div className="font-semibold text-rose-800">
+                      ตารางเวรวันนี้เป็น {entry.requestedDoctor} อยู่แล้ว กรุณาปฏิเสธคำขอนี้เพื่อปิดรายการ
                     </div>
                   )}
                 </div>
@@ -342,6 +362,8 @@ export function PendingRequestsTab({
                   placeholder={
                     isStaleSwap
                       ? 'เหตุผล เช่น ตารางเวรเปลี่ยนแล้ว กรุณาส่งคำขอแลกเวรใหม่'
+                      : isAlreadyApplied
+                      ? `เหตุผล เช่น วันที่นี้เป็น ${entry.requestedDoctor} อยู่แล้ว`
                       : 'เหตุผลที่ปฏิเสธ (ไม่บังคับ)'
                   }
                   className="w-full rounded-xl border border-rose-200 bg-white px-3 py-2 text-base text-slate-900 focus:border-rose-400 focus:outline-none sm:text-sm"
@@ -353,7 +375,7 @@ export function PendingRequestsTab({
                       setRejectingId(null);
                       setRejectReason('');
                     }}
-                    disabled={isBusy}
+                    disabled={isAnyBusy}
                     className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 sm:flex-none"
                   >
                     ยกเลิก
@@ -361,14 +383,14 @@ export function PendingRequestsTab({
                   <button
                     type="button"
                     onClick={() => handleConfirmReject(entry)}
-                    disabled={isBusy}
+                    disabled={isAnyBusy}
                     className="min-h-[40px] flex-1 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 sm:flex-none"
                   >
-                    {isBusy ? 'กำลังบันทึก...' : 'ยืนยันปฏิเสธคำขอ'}
+                    {isThisCardBusy ? 'กำลังบันทึก...' : 'ยืนยันปฏิเสธคำขอ'}
                   </button>
                 </div>
               </div>
-            ) : isDriftConfirmOpen && !isStaleSwap ? (
+            ) : isDriftConfirmOpen && !isApproveBlocked ? (
               <div className="space-y-2.5 rounded-xl bg-amber-50 p-3 text-xs text-amber-950 ring-1 ring-amber-300">
                 <p className="font-semibold">
                   ตารางเวรวันนี้ถูกเปลี่ยนไปแล้ว ({driftedNotes.join(' • ')}) ยืนยันเขียนทับเป็น{' '}
@@ -378,7 +400,7 @@ export function PendingRequestsTab({
                   <button
                     type="button"
                     onClick={() => setConfirmingDriftId(null)}
-                    disabled={isBusy}
+                    disabled={isAnyBusy}
                     className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 sm:flex-none"
                   >
                     ยกเลิก
@@ -386,10 +408,10 @@ export function PendingRequestsTab({
                   <button
                     type="button"
                     onClick={() => handleApproveClick(entry)}
-                    disabled={isBusy}
+                    disabled={isAnyBusy}
                     className="min-h-[40px] flex-1 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 sm:flex-none"
                   >
-                    {isBusy ? 'กำลังอนุมัติ...' : 'ยืนยันเขียนทับและอนุมัติ'}
+                    {isThisCardBusy ? 'กำลังอนุมัติ...' : 'ยืนยันเขียนทับและอนุมัติ'}
                   </button>
                 </div>
               </div>
@@ -398,7 +420,7 @@ export function PendingRequestsTab({
                 <button
                   type="button"
                   onClick={() => {
-                    if (isStaleSwap) return;
+                    if (isApproveBlocked || isAnyBusy) return;
                     if (hasDrifted) {
                       setRejectingId(null);
                       setConfirmingDriftId(entry.id);
@@ -406,23 +428,31 @@ export function PendingRequestsTab({
                     }
                     void handleApproveClick(entry);
                   }}
-                  disabled={isBusy || isStaleSwap}
+                  disabled={isAnyBusy || isApproveBlocked}
                   title={
-                    isStaleSwap
+                    !isLiveStateLoaded
+                      ? 'กำลังโหลดตารางเวรล่าสุดเพื่อตรวจสอบข้อมูล'
+                      : isStaleSwap
                       ? 'ข้อมูลเวรเปลี่ยนแล้ว ไม่สามารถอนุมัติแลกเวรเดิมได้'
+                      : isAlreadyApplied
+                      ? `ตารางเวรวันนี้เป็น ${entry.requestedDoctor} อยู่แล้ว`
                       : undefined
                   }
                   className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold shadow-xs transition active:scale-[0.99] sm:flex-none ${
-                    isStaleSwap
+                    isStaleSwap || isAlreadyApplied
                       ? 'cursor-not-allowed bg-slate-200 text-slate-500 shadow-none'
                       : 'bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50'
                   }`}
                 >
                   <Check className="h-4 w-4" />
-                  {isBusy
+                  {isThisCardBusy
                     ? 'กำลังอนุมัติ...'
+                    : !isLiveStateLoaded
+                    ? 'กำลังตรวจสอบตาราง...'
                     : isStaleSwap
                     ? 'อนุมัติไม่ได้ (ข้อมูลเวรเปลี่ยนแล้ว)'
+                    : isAlreadyApplied
+                    ? 'อนุมัติไม่ได้ (เป็นแพทย์ท่านนี้อยู่แล้ว)'
                     : isSwap
                     ? 'อนุมัติแลกเวร'
                     : 'อนุมัติและอัปเดตตาราง'}
@@ -433,10 +463,14 @@ export function PendingRequestsTab({
                     setConfirmingDriftId(null);
                     setRejectingId(entry.id);
                     setRejectReason(
-                      isStaleSwap ? 'ตารางเวรเปลี่ยนแล้ว กรุณาส่งคำขอแลกเวรใหม่' : ''
+                      isStaleSwap
+                        ? 'ตารางเวรเปลี่ยนแล้ว กรุณาส่งคำขอแลกเวรใหม่'
+                        : isAlreadyApplied
+                        ? `ตารางเวรวันนี้เป็น ${entry.requestedDoctor} อยู่แล้ว`
+                        : ''
                     );
                   }}
-                  disabled={isBusy}
+                  disabled={isAnyBusy}
                   className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 active:scale-[0.99] disabled:opacity-50 sm:flex-none"
                 >
                   <X className="h-4 w-4" />

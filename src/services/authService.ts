@@ -14,6 +14,14 @@ export type AuthUnsubscribe = () => void;
 
 const LOCAL_MASTER_KEY = 'thamc_demo_master_v1';
 const localAuthListeners = new Set<(profile: MasterProfile | null) => void>();
+const firebaseAuthListeners = new Set<
+  (profile: MasterProfile | null, ready: boolean) => void
+>();
+let explicitSignInCount = 0;
+
+function notifyFirebaseAuth(profile: MasterProfile | null, ready: boolean) {
+  firebaseAuthListeners.forEach((fn) => fn(profile, ready));
+}
 
 function readLocalDemoMaster(): MasterProfile | null {
   try {
@@ -65,10 +73,11 @@ function mapFirebaseAuthError(err: unknown): Error {
     case 'auth/too-many-requests':
       return new Error('ลองเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่');
     case 'auth/popup-blocked':
-    case 'auth/popup-closed-by-user':
       return new Error(
         'เบราว์เซอร์บล็อกหน้าต่าง Google Sign-In (หากเปิดผ่าน LINE แนะนำให้กดเปิดใน Safari/Chrome)'
       );
+    case 'auth/popup-closed-by-user':
+      return new Error('ยกเลิกการเข้าสู่ระบบด้วย Google');
     case 'auth/unauthorized-domain':
       return new Error(
         `โดเมน ${window.location.hostname} ยังไม่ได้รับอนุญาตใน Firebase Auth กรุณาเพิ่มโดเมนนี้ใน Authentication → Settings → Authorized domains`
@@ -97,49 +106,86 @@ export const authService = {
     }
 
     let cancelled = false;
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        if (!cancelled) onChange(null, true);
-        return;
+    let onlineRetryHandler: (() => void) | null = null;
+    firebaseAuthListeners.add(onChange);
+
+    const clearOnlineRetry = () => {
+      if (onlineRetryHandler) {
+        window.removeEventListener('online', onlineRetryHandler);
+        onlineRetryHandler = null;
       }
+    };
+
+    const verifyAndEmit = async (user: User) => {
       try {
         const profile = await verifyMasterAdminDoc(user);
+        if (cancelled) return;
         if (!profile) {
           await signOut(auth!);
           if (!cancelled) onChange(null, true);
           return;
         }
-        if (!cancelled) onChange(profile, true);
+        clearOnlineRetry();
+        onChange(profile, true);
       } catch {
-        if (!cancelled) onChange(null, true);
+        if (cancelled) return;
+        onChange(null, true);
+        // Transient network error on page load: retry once connectivity returns
+        if (!onlineRetryHandler && typeof window !== 'undefined') {
+          onlineRetryHandler = () => {
+            clearOnlineRetry();
+            if (!cancelled && auth?.currentUser && explicitSignInCount === 0) {
+              void verifyAndEmit(auth.currentUser);
+            }
+          };
+          window.addEventListener('online', onlineRetryHandler, { once: true });
+        }
       }
+    };
+
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (explicitSignInCount > 0) return;
+      clearOnlineRetry();
+      if (!user) {
+        if (!cancelled) onChange(null, true);
+        return;
+      }
+      await verifyAndEmit(user);
     });
 
     return () => {
       cancelled = true;
+      clearOnlineRetry();
+      firebaseAuthListeners.delete(onChange);
       unsub();
     };
   },
 
   async signInWithEmail(email: string, password: string): Promise<MasterProfile> {
     if (!auth) throw new Error('Firebase Auth ยังไม่ได้ตั้งค่า');
+    explicitSignInCount += 1;
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
       const profile = await verifyMasterAdminDoc(cred.user);
       if (!profile) {
         await signOut(auth);
+        notifyFirebaseAuth(null, true);
         throw new Error(
           `บัญชีนี้ไม่มีสิทธิ์ Master (UID: ${cred.user.uid}) กรุณาเพิ่ม UID นี้ในคอลเลกชัน admins บน Firebase Console`
         );
       }
+      notifyFirebaseAuth(profile, true);
       return profile;
     } catch (err) {
       throw mapFirebaseAuthError(err);
+    } finally {
+      explicitSignInCount -= 1;
     }
   },
 
   async signInWithGoogle(): Promise<MasterProfile> {
     if (!auth) throw new Error('Firebase Auth ยังไม่ได้ตั้งค่า');
+    explicitSignInCount += 1;
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
@@ -147,13 +193,17 @@ export const authService = {
       const profile = await verifyMasterAdminDoc(cred.user);
       if (!profile) {
         await signOut(auth);
+        notifyFirebaseAuth(null, true);
         throw new Error(
           `บัญชี Google นี้ไม่มีสิทธิ์ Master (UID: ${cred.user.uid}) กรุณาเพิ่ม UID นี้ในคอลเลกชัน admins บน Firebase Console`
         );
       }
+      notifyFirebaseAuth(profile, true);
       return profile;
     } catch (err) {
       throw mapFirebaseAuthError(err);
+    } finally {
+      explicitSignInCount -= 1;
     }
   },
 

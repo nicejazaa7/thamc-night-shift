@@ -244,4 +244,114 @@ describe('storageService stale-swap safeguards', () => {
     expect(latestLogs[0]?.previousDoctor).toBe('พิชญุตม์พงศ์');
     expect(latestLogs[0]?.newDoctor).toBe('เสฏฐวุฒิ');
   });
+
+  it('blocks approving a drifted single-day replace request when live doctor already matches requestedDoctor', async () => {
+    // Doctor submits Jan 13: สรวิศ -> พิชญุตม์พงศ์
+    await localStorageService.submitShiftRequest({
+      requestType: 'replace',
+      monthKey: '2027-01',
+      dateKey: '2027-01-13',
+      weekday: 'Wed',
+      fixedDoctor: 'สรวิศ',
+      previousDoctor: 'สรวิศ',
+      requestedDoctor: 'พิชญุตม์พงศ์',
+      editorName: 'สรวิศ',
+      medicalLicense: '11111',
+      note: 'ขออยู่แทน',
+    });
+
+    // Master independently edits Jan 13 to พิชญุตม์พงศ์ first
+    await localStorageService.saveShiftChange({
+      monthKey: '2027-01',
+      dateKey: '2027-01-13',
+      weekday: 'Wed',
+      fixedDoctor: 'สรวิศ',
+      previousDoctor: 'สรวิศ',
+      newDoctor: 'พิชญุตม์พงศ์',
+      editorName: 'Master',
+      medicalLicense: '99999',
+      note: 'แก้โดยตรง',
+    });
+
+    let allRequests: ShiftChangeRequest[] = [];
+    const unsubReq = localStorageService.subscribeShiftRequests(
+      (list) => {
+        allRequests = list;
+      },
+      () => {}
+    );
+    unsubReq();
+
+    // Approving the outdated replace request must fail instead of logging พิชญุตม์พงศ์ -> พิชญุตม์พงศ์
+    await expect(
+      localStorageService.approveShiftRequest(allRequests[0].id, 'Master')
+    ).rejects.toThrow('อยู่แล้ว');
+
+    let latestLogs: { previousDoctor: string; newDoctor: string }[] = [];
+    const unsubLogs = localStorageService.subscribeChangeLogs(
+      '2027-01',
+      (logs) => {
+        latestLogs = logs;
+      },
+      () => {}
+    );
+    unsubLogs();
+    expect(latestLogs).toHaveLength(1);
+    expect(latestLogs[0]).toMatchObject({
+      previousDoctor: 'สรวิศ',
+      newDoctor: 'พิชญุตม์พงศ์',
+    });
+  });
+
+  it('blocks doctor submissions while Premier freeze mode is active and unlocks when disabled or expired', async () => {
+    await localStorageService.setPremierLock(true, 'Master');
+
+    await expect(
+      localStorageService.submitShiftRequest({
+        requestType: 'replace',
+        monthKey: '2027-01',
+        dateKey: '2027-01-13',
+        weekday: 'Wed',
+        fixedDoctor: 'สรวิศ',
+        previousDoctor: 'สรวิศ',
+        requestedDoctor: 'พิชญุตม์พงศ์',
+        editorName: 'สรวิศ',
+        medicalLicense: '11111',
+      })
+    ).rejects.toThrow('โหมด Premier');
+
+    // Simulate expired Premier lock (30-min inactivity auto-unlock)
+    localStorage.setItem(
+      'thamc_shift_premier_v1',
+      JSON.stringify({ enabled: true, expiresAtMs: Date.now() - 1000 })
+    );
+
+    await localStorageService.submitShiftRequest({
+      requestType: 'replace',
+      monthKey: '2027-01',
+      dateKey: '2027-01-13',
+      weekday: 'Wed',
+      fixedDoctor: 'สรวิศ',
+      previousDoctor: 'สรวิศ',
+      requestedDoctor: 'พิชญุตม์พงศ์',
+      editorName: 'สรวิศ',
+      medicalLicense: '11111',
+    });
+
+    // Turning Premier OFF explicitly also allows submission on another date
+    await localStorageService.setPremierLock(true, 'Master');
+    await localStorageService.setPremierLock(false, 'Master');
+
+    await localStorageService.submitShiftRequest({
+      requestType: 'replace',
+      monthKey: '2027-01',
+      dateKey: '2027-01-06',
+      weekday: 'Wed',
+      fixedDoctor: 'อัศนี',
+      previousDoctor: 'อัศนี',
+      requestedDoctor: 'กัญจน์',
+      editorName: 'อัศนี',
+      medicalLicense: '22222',
+    });
+  });
 });

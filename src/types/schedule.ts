@@ -10,6 +10,13 @@ export interface FixedRulesConfig {
   updatedAt?: string;
 }
 
+export interface PremierLockState {
+  enabled: boolean;
+  expiresAtMs?: number; // Epoch ms; automatically unlocks when now >= expiresAtMs
+  updatedAt?: string; // ISO timestamp
+  updatedBy?: string;
+}
+
 export interface ShiftOverride {
   doctor: string;
   updatedBy: string;

@@ -16,6 +16,7 @@ interface ScheduleTableProps {
   regularDoctors: string[];
   isMaster: boolean;
   isLoading: boolean;
+  isPremierLocked: boolean;
   pendingRequestsByDate: Record<string, ShiftChangeRequest[]>;
   onEditRow: (row: ScheduleDayRow) => void;
   onViewDayLog: (dateKey: string) => void;
@@ -28,6 +29,7 @@ export function ScheduleTable({
   regularDoctors,
   isMaster,
   isLoading,
+  isPremierLocked,
   pendingRequestsByDate,
   onEditRow,
   onViewDayLog,
@@ -247,7 +249,17 @@ export function ScheduleTable({
                           <span>{dayLogs}</span>
                         </button>
                       )}
-                      {!isMaster && dayPending.length > 0 ? (
+                      {!isMaster && isPremierLocked ? (
+                        <button
+                          type="button"
+                          disabled
+                          title="Master กำลังเปิดโหมด Premier ปิดรับคำขอชั่วคราว"
+                          className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 opacity-75"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          ปิดรับชั่วคราว
+                        </button>
+                      ) : !isMaster && dayPending.length > 0 ? (
                         <button
                           type="button"
                           onClick={onOpenPendingTab}
@@ -398,7 +410,16 @@ export function ScheduleTable({
                     </span>
                   </button>
                 )}
-                {!isMaster && dayPending.length > 0 ? (
+                {!isMaster && isPremierLocked ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex min-h-[44px] cursor-not-allowed items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 opacity-75"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    ปิดรับชั่วคราว
+                  </button>
+                ) : !isMaster && dayPending.length > 0 ? (
                   <button
                     type="button"
                     onClick={onOpenPendingTab}

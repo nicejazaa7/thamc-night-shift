@@ -5,8 +5,10 @@ import {
   buildNormalizedSwapPair,
   computeDoctorCounts,
   extractMedicalLicenseDigits,
+  findDriftedRequestLegs,
   getDefaultTargetMonth,
   getFixedDoctorForDate,
+  getPendingMonthKeys,
   getUpfrontMonths,
   getWeekdayOccurrence,
   groupPendingRequestsByDate,
@@ -339,5 +341,67 @@ describe('scheduleEngine', () => {
 
     expect(indexed['2027-01-01']?.map((r) => r.id)).toEqual(['swap-1']);
     expect(indexed['2027-01-16']?.map((r) => r.id)).toEqual(['swap-1', 'rep-16']);
+  });
+
+  it('detects drifted swap legs across months and collects all pending month keys', () => {
+    const crossMonthSwap = {
+      id: 'swap-cross',
+      requestType: 'swap' as const,
+      monthKey: '2027-01',
+      dateKey: '2027-01-30',
+      weekday: 'Sat' as const,
+      fixedDoctor: 'กีรติ',
+      previousDoctor: 'กีรติ',
+      requestedDoctor: 'กัญจน์',
+      swapTarget: {
+        monthKey: '2027-02',
+        dateKey: '2027-02-02',
+        weekday: 'Tue' as const,
+        fixedDoctor: 'กัญจน์',
+        previousDoctor: 'กัญจน์',
+        requestedDoctor: 'กีรติ',
+      },
+      editorName: 'กีรติ',
+      medicalLicense: '12345',
+      status: 'pending' as const,
+      createdAt: '2026-12-12T16:00:00.000Z',
+    };
+
+    const approvedOld = {
+      ...crossMonthSwap,
+      id: 'approved-mar',
+      monthKey: '2027-03',
+      dateKey: '2027-03-01',
+      status: 'approved' as const,
+      swapTarget: undefined,
+      requestType: 'replace' as const,
+    };
+
+    expect(getPendingMonthKeys([crossMonthSwap, approvedOld])).toEqual([
+      '2027-01',
+      '2027-02',
+    ]);
+
+    // No drift when live doctors match both legs
+    expect(
+      findDriftedRequestLegs(crossMonthSwap, {
+        '2027-01-30': 'กีรติ',
+        '2027-02-02': 'กัญจน์',
+      })
+    ).toEqual([]);
+
+    // Detects drift on the Feb target leg even when viewing Jan
+    expect(
+      findDriftedRequestLegs(crossMonthSwap, {
+        '2027-01-30': 'กีรติ',
+        '2027-02-02': 'ศุภวิทย์',
+      })
+    ).toEqual([
+      {
+        dateKey: '2027-02-02',
+        expectedDoctor: 'กัญจน์',
+        liveDoctor: 'ศุภวิทย์',
+      },
+    ]);
   });
 });

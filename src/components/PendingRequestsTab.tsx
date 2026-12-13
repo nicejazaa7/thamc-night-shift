@@ -16,6 +16,7 @@ import {
 import { WEEKDAY_THAI } from '../data/defaultRules';
 import type { ShiftChangeRequest } from '../types/schedule';
 import {
+  findDriftedRequestLegs,
   formatBangkokTimestamp,
   formatThaiDate,
   formatThaiDateShort,
@@ -42,6 +43,7 @@ export function PendingRequestsTab({
 }: PendingRequestsTabProps) {
   const [filter, setFilter] = useState<'pending' | 'reviewed'>('pending');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmingDriftId, setConfirmingDriftId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -76,6 +78,7 @@ export function PendingRequestsTab({
     try {
       setBusyId(req.id);
       await onApprove(req);
+      setConfirmingDriftId(null);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'ไม่สามารถอนุมัติคำขอได้ กรุณาลองใหม่'
@@ -111,27 +114,21 @@ export function PendingRequestsTab({
   ) => {
     const isBusy = busyId === entry.id;
     const isRejectOpen = rejectingId === entry.id;
+    const isDriftConfirmOpen = confirmingDriftId === entry.id;
     const isSwap = entry.requestType === 'swap' && Boolean(entry.swapTarget);
     const groupedMultiple = options?.groupedMultiple ?? false;
 
-    // Detect live schedule drift on either leg
-    const driftedNotes: string[] = [];
-    if (entry.status === 'pending') {
-      const liveFirst = liveDoctorByDate[entry.dateKey];
-      if (liveFirst && liveFirst !== entry.previousDoctor) {
-        driftedNotes.push(
-          `${formatThaiDateShort(entry.dateKey)} ปัจจุบันเปลี่ยนเป็น ${liveFirst} แล้ว`
-        );
-      }
-      if (isSwap && entry.swapTarget) {
-        const liveSecond = liveDoctorByDate[entry.swapTarget.dateKey];
-        if (liveSecond && liveSecond !== entry.swapTarget.previousDoctor) {
-          driftedNotes.push(
-            `${formatThaiDateShort(entry.swapTarget.dateKey)} ปัจจุบันเปลี่ยนเป็น ${liveSecond} แล้ว`
-          );
-        }
-      }
-    }
+    // Detect live schedule drift on either leg (across all subscribed pending months)
+    const driftedLegs =
+      entry.status === 'pending'
+        ? findDriftedRequestLegs(entry, liveDoctorByDate)
+        : [];
+    const hasDrifted = driftedLegs.length > 0;
+    const isStaleSwap = isSwap && hasDrifted;
+    const driftedNotes = driftedLegs.map(
+      (d) =>
+        `${formatThaiDateShort(d.dateKey)} ปัจจุบันเปลี่ยนเป็น ${d.liveDoctor} แล้ว (เดิม ${d.expectedDoctor})`
+    );
 
     // Detect cross-date pending overlaps (e.g. second leg of a swap overlaps another request)
     const crossDateOverlaps: { dateKey: string; count: number }[] = [];
@@ -277,9 +274,26 @@ export function PendingRequestsTab({
             ))}
 
             {driftedNotes.length > 0 && (
-              <div className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                <span>{driftedNotes.join(' • ')}</span>
+              <div
+                className={`flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ring-1 ${
+                  isStaleSwap
+                    ? 'bg-rose-50 text-rose-900 ring-rose-300'
+                    : 'bg-amber-50 text-amber-900 ring-amber-200'
+                }`}
+              >
+                <AlertTriangle
+                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                    isStaleSwap ? 'text-rose-600' : 'text-amber-600'
+                  }`}
+                />
+                <div className="space-y-0.5">
+                  <div>{driftedNotes.join(' • ')}</div>
+                  {isStaleSwap && (
+                    <div className="font-semibold text-rose-800">
+                      ข้อมูลเวรเปลี่ยนแล้ว กรุณาปฏิเสธและส่งคำขอแลกเวรใหม่ตามตารางล่าสุด
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -319,41 +333,17 @@ export function PendingRequestsTab({
         {/* Master Approve / Reject Controls */}
         {isMaster && entry.status === 'pending' && (
           <div className="space-y-2.5 border-t border-slate-100 pt-3">
-            {!isRejectOpen ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleApproveClick(entry)}
-                  disabled={isBusy}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-50 sm:flex-none"
-                >
-                  <Check className="h-4 w-4" />
-                  {isBusy
-                    ? 'กำลังอนุมัติ...'
-                    : isSwap
-                    ? 'อนุมัติแลกเวร'
-                    : 'อนุมัติและอัปเดตตาราง'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRejectingId(entry.id);
-                    setRejectReason('');
-                  }}
-                  disabled={isBusy}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 active:scale-[0.99] disabled:opacity-50 sm:flex-none"
-                >
-                  <X className="h-4 w-4" />
-                  ปฏิเสธ
-                </button>
-              </div>
-            ) : (
+            {isRejectOpen ? (
               <div className="space-y-2 rounded-xl bg-rose-50/70 p-3 ring-1 ring-rose-200">
                 <input
                   type="text"
                   value={rejectReason}
                   onChange={(e) => setRejectReason(e.target.value)}
-                  placeholder="เหตุผลที่ปฏิเสธ (ไม่บังคับ)"
+                  placeholder={
+                    isStaleSwap
+                      ? 'เหตุผล เช่น ตารางเวรเปลี่ยนแล้ว กรุณาส่งคำขอแลกเวรใหม่'
+                      : 'เหตุผลที่ปฏิเสธ (ไม่บังคับ)'
+                  }
                   className="w-full rounded-xl border border-rose-200 bg-white px-3 py-2 text-base text-slate-900 focus:border-rose-400 focus:outline-none sm:text-sm"
                 />
                 <div className="flex items-center gap-2">
@@ -377,6 +367,81 @@ export function PendingRequestsTab({
                     {isBusy ? 'กำลังบันทึก...' : 'ยืนยันปฏิเสธคำขอ'}
                   </button>
                 </div>
+              </div>
+            ) : isDriftConfirmOpen && !isStaleSwap ? (
+              <div className="space-y-2.5 rounded-xl bg-amber-50 p-3 text-xs text-amber-950 ring-1 ring-amber-300">
+                <p className="font-semibold">
+                  ตารางเวรวันนี้ถูกเปลี่ยนไปแล้ว ({driftedNotes.join(' • ')}) ยืนยันเขียนทับเป็น{' '}
+                  <strong>{entry.requestedDoctor}</strong> หรือไม่?
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDriftId(null)}
+                    disabled={isBusy}
+                    className="min-h-[40px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 sm:flex-none"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApproveClick(entry)}
+                    disabled={isBusy}
+                    className="min-h-[40px] flex-1 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 sm:flex-none"
+                  >
+                    {isBusy ? 'กำลังอนุมัติ...' : 'ยืนยันเขียนทับและอนุมัติ'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isStaleSwap) return;
+                    if (hasDrifted) {
+                      setRejectingId(null);
+                      setConfirmingDriftId(entry.id);
+                      return;
+                    }
+                    void handleApproveClick(entry);
+                  }}
+                  disabled={isBusy || isStaleSwap}
+                  title={
+                    isStaleSwap
+                      ? 'ข้อมูลเวรเปลี่ยนแล้ว ไม่สามารถอนุมัติแลกเวรเดิมได้'
+                      : undefined
+                  }
+                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold shadow-xs transition active:scale-[0.99] sm:flex-none ${
+                    isStaleSwap
+                      ? 'cursor-not-allowed bg-slate-200 text-slate-500 shadow-none'
+                      : 'bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50'
+                  }`}
+                >
+                  <Check className="h-4 w-4" />
+                  {isBusy
+                    ? 'กำลังอนุมัติ...'
+                    : isStaleSwap
+                    ? 'อนุมัติไม่ได้ (ข้อมูลเวรเปลี่ยนแล้ว)'
+                    : isSwap
+                    ? 'อนุมัติแลกเวร'
+                    : 'อนุมัติและอัปเดตตาราง'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmingDriftId(null);
+                    setRejectingId(entry.id);
+                    setRejectReason(
+                      isStaleSwap ? 'ตารางเวรเปลี่ยนแล้ว กรุณาส่งคำขอแลกเวรใหม่' : ''
+                    );
+                  }}
+                  disabled={isBusy}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 active:scale-[0.99] disabled:opacity-50 sm:flex-none"
+                >
+                  <X className="h-4 w-4" />
+                  ปฏิเสธ
+                </button>
               </div>
             )}
           </div>

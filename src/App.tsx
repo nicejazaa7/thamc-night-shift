@@ -33,9 +33,11 @@ import {
   formatThaiMonthYear,
   getAllKnownDoctors,
   getDefaultTargetMonth,
+  getPendingMonthKeys,
   getUpfrontMonths,
   indexPendingRequestsByDate,
   isBeforeMinMonth,
+  parseMonthKey,
   shiftMonth,
 } from './utils/scheduleEngine';
 import { authService } from './services/authService';
@@ -67,6 +69,9 @@ export function App() {
 
   const [rules, setRules] = useState<FixedRulesConfig>(DEFAULT_FIXED_RULES);
   const [overrides, setOverrides] = useState<Record<string, ShiftOverride>>({});
+  const [extraMonthOverrides, setExtraMonthOverrides] = useState<
+    Record<string, Record<string, ShiftOverride>>
+  >({});
   const [loadedOverridesMonthKey, setLoadedOverridesMonthKey] = useState<string | null>(
     null
   );
@@ -218,6 +223,55 @@ export function App() {
     [shiftRequests]
   );
 
+  const extraPendingMonthKeysKey = useMemo(
+    () =>
+      getPendingMonthKeys(pendingRequests)
+        .filter((mKey) => mKey !== monthKey)
+        .join(','),
+    [pendingRequests, monthKey]
+  );
+
+  // Subscribe to any other months referenced by pending requests (e.g., cross-month swaps)
+  // so live drift detection stays accurate for every leg regardless of active month.
+  useEffect(() => {
+    const keys = extraPendingMonthKeysKey
+      ? extraPendingMonthKeysKey.split(',')
+      : [];
+    if (keys.length === 0) {
+      setExtraMonthOverrides({});
+      return;
+    }
+
+    let active = true;
+    const keySet = new Set(keys);
+    setExtraMonthOverrides((prev) => {
+      const next: Record<string, Record<string, ShiftOverride>> = {};
+      for (const k of Object.keys(prev)) {
+        if (keySet.has(k)) next[k] = prev[k];
+      }
+      return next;
+    });
+
+    const unsubs = keys.map((mKey) =>
+      storageService.subscribeMonthOverrides(
+        mKey,
+        (data) => {
+          if (!active) return;
+          setExtraMonthOverrides((prev) => ({ ...prev, [mKey]: data }));
+        },
+        (err) => {
+          if (!active) return;
+          setSyncError(err.message);
+        }
+      )
+    );
+
+    return () => {
+      active = false;
+      unsubs.forEach((unsub) => unsub());
+    };
+  }, [extraPendingMonthKeysKey]);
+
   const pendingRequestsByDate = useMemo(
     () => indexPendingRequestsByDate(pendingRequests),
     [pendingRequests]
@@ -228,8 +282,15 @@ export function App() {
     for (const row of rows) {
       map[row.dateKey] = row.currentDoctor;
     }
+    for (const [mKey, monthOverrides] of Object.entries(extraMonthOverrides)) {
+      if (mKey === monthKey) continue;
+      const { year: y, monthIndex0: m0 } = parseMonthKey(mKey);
+      for (const row of buildMonthRows(y, m0, rules, monthOverrides)) {
+        map[row.dateKey] = row.currentDoctor;
+      }
+    }
     return map;
-  }, [rows]);
+  }, [rows, extraMonthOverrides, monthKey, rules]);
 
   const selectMonth = (targetYear: number, targetMonthIndex0: number) => {
     setYear(targetYear);
@@ -338,7 +399,7 @@ export function App() {
       );
     } else {
       showToast(
-        `อนุมัติเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} เป็น ${req.requestedDoctor} เรียบร้อย`
+        `อนุมัติเปลี่ยนเวรวันที่ ${formatThaiDateShort(req.dateKey)} เป็น ${req.requestedDoctor} เรียบร้อย`
       );
     }
   };
@@ -350,7 +411,7 @@ export function App() {
         `ปฏิเสธคำขอแลกเวร ${formatThaiDateShort(req.dateKey)} ⇄ ${formatThaiDateShort(req.swapTarget.dateKey)} แล้ว`
       );
     } else {
-      showToast(`ปฏิเสธคำขอเปลี่ยนเวรวันที่ ${req.dateKey.slice(-2)} แล้ว`);
+      showToast(`ปฏิเสธคำขอเปลี่ยนเวรวันที่ ${formatThaiDateShort(req.dateKey)} แล้ว`);
     }
   };
 

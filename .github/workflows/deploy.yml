@@ -48,8 +48,34 @@ jobs:
         with:
           path: dist
 
-  deploy:
+  deploy-firestore:
     needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deploy Firestore rules and indexes
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::notice::FIREBASE_SERVICE_ACCOUNT secret is not configured; skipping automatic Firestore rules/indexes deploy. Run 'npm run deploy:firestore' locally or add the secret in GitHub repo settings."
+            exit 0
+          fi
+          SA_FILE="$RUNNER_TEMP/firebase-sa.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_FILE"
+          chmod 600 "$SA_FILE"
+          trap 'rm -f "$SA_FILE"' EXIT
+          GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE" npx --yes firebase-tools deploy --only firestore --project thamc-night-shift --non-interactive
+
+  deploy:
+    needs: [build, deploy-firestore]
     runs-on: ubuntu-latest
     environment:
       name: github-pages

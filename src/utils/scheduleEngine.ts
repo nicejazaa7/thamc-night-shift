@@ -45,6 +45,11 @@ export function parseMonthKey(monthKey: string): { year: number; monthIndex0: nu
   };
 }
 
+export function parseDateKey(dateKey: string): Date {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
 export function formatDateKey(year: number, monthIndex0: number, day: number): string {
   const mm = String(monthIndex0 + 1).padStart(2, '0');
   const dd = String(day).padStart(2, '0');
@@ -416,6 +421,64 @@ export function groupPendingRequestsByDate(
         requests: sortedItems,
       };
     });
+}
+
+export interface DriftedLegDetail {
+  dateKey: string;
+  expectedDoctor: string;
+  liveDoctor: string;
+}
+
+/**
+ * Checks every leg of a shift request (single-day replace or 2-day swap)
+ * against the latest live schedule doctors and returns any legs that drifted.
+ */
+export function findDriftedRequestLegs(
+  req: Pick<
+    ShiftChangeRequest,
+    'requestType' | 'dateKey' | 'previousDoctor' | 'swapTarget'
+  >,
+  liveDoctorByDate: Record<string, string>
+): DriftedLegDetail[] {
+  const drifted: DriftedLegDetail[] = [];
+
+  const liveFirst = liveDoctorByDate[req.dateKey];
+  if (liveFirst && liveFirst !== req.previousDoctor) {
+    drifted.push({
+      dateKey: req.dateKey,
+      expectedDoctor: req.previousDoctor,
+      liveDoctor: liveFirst,
+    });
+  }
+
+  if (req.requestType === 'swap' && req.swapTarget) {
+    const liveSecond = liveDoctorByDate[req.swapTarget.dateKey];
+    if (liveSecond && liveSecond !== req.swapTarget.previousDoctor) {
+      drifted.push({
+        dateKey: req.swapTarget.dateKey,
+        expectedDoctor: req.swapTarget.previousDoctor,
+        liveDoctor: liveSecond,
+      });
+    }
+  }
+
+  return drifted;
+}
+
+/**
+ * Collects all unique YYYY-MM month keys referenced by pending requests
+ * (including cross-month swap targets) so live schedule drift checks cover every leg.
+ */
+export function getPendingMonthKeys(requests: ShiftChangeRequest[]): string[] {
+  const set = new Set<string>();
+  for (const req of requests) {
+    if (req.status !== 'pending') continue;
+    set.add(req.monthKey);
+    if (req.requestType === 'swap' && req.swapTarget) {
+      set.add(req.swapTarget.monthKey);
+    }
+  }
+  return Array.from(set).sort();
 }
 
 export function formatBangkokTimestamp(iso: string): string {

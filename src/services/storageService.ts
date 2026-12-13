@@ -25,7 +25,38 @@ import type {
   ShiftOverride,
   SwapLegTarget,
 } from '../types/schedule';
+import {
+  formatThaiDateShort,
+  getFixedDoctorForDate,
+  parseDateKey,
+} from '../utils/scheduleEngine';
 import { db, isFirebaseConfigured } from './firebase';
+
+function resolveLiveRules(raw?: Partial<FixedRulesConfig> | null): FixedRulesConfig {
+  if (!raw) return DEFAULT_FIXED_RULES;
+  return {
+    matrix: raw.matrix ?? DEFAULT_FIXED_RULES.matrix,
+    regularDoctors: raw.regularDoctors ?? DEFAULT_FIXED_RULES.regularDoctors,
+    partTimeDoctors: raw.partTimeDoctors ?? DEFAULT_FIXED_RULES.partTimeDoctors,
+    tuesdaySplitDay15:
+      typeof raw.tuesdaySplitDay15 === 'boolean'
+        ? raw.tuesdaySplitDay15
+        : DEFAULT_FIXED_RULES.tuesdaySplitDay15,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+function formatStaleSwapError(
+  drifted: { dateKey: string; expectedDoctor: string; liveDoctor: string }[]
+): string {
+  const details = drifted
+    .map(
+      (d) =>
+        `${formatThaiDateShort(d.dateKey)} (เดิม ${d.expectedDoctor} → ปัจจุบัน ${d.liveDoctor})`
+    )
+    .join(', ');
+  return `ไม่สามารถอนุมัติแลกเวรได้ เนื่องจากตารางเวรเปลี่ยนแปลงแล้ว: ${details} กรุณาปฏิเสธคำขอนี้และส่งคำขอแลกเวรใหม่ตามตารางล่าสุด`;
+}
 
 export type Unsubscribe = () => void;
 
@@ -129,20 +160,60 @@ const firebaseStorage: ShiftStorageService = {
       return () => {};
     }
     const colRef = collection(db, 'shiftRequests');
-    const q = query(colRef, orderBy('createdAt', 'desc'), limit(200));
+    // Dedicated unbounded query for all pending requests so older pending items
+    // never drop off once historical reviewed requests exceed 200.
+    const pendingQuery = query(colRef, where('status', '==', 'pending'));
+    const recentQuery = query(colRef, orderBy('createdAt', 'desc'), limit(200));
 
-    return onSnapshot(
-      q,
+    let pendingItems: ShiftChangeRequest[] = [];
+    let reviewedItems: ShiftChangeRequest[] = [];
+
+    const emitMerged = () => {
+      const byId = new Map<string, ShiftChangeRequest>();
+      for (const item of pendingItems) {
+        byId.set(item.id, item);
+      }
+      for (const item of reviewedItems) {
+        if (!byId.has(item.id)) {
+          byId.set(item.id, item);
+        }
+      }
+      const merged = Array.from(byId.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
+      );
+      onData(merged);
+    };
+
+    const unsubPending = onSnapshot(
+      pendingQuery,
       (snap) => {
-        const items: ShiftChangeRequest[] = snap.docs.map((d) => ({
+        pendingItems = snap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<ShiftChangeRequest, 'id'>),
         }));
-        items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        onData(items);
+        emitMerged();
       },
       (err) => onError(err)
     );
+
+    const unsubRecent = onSnapshot(
+      recentQuery,
+      (snap) => {
+        reviewedItems = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ShiftChangeRequest, 'id'>),
+          }))
+          .filter((item) => item.status !== 'pending');
+        emitMerged();
+      },
+      (err) => onError(err)
+    );
+
+    return () => {
+      unsubPending();
+      unsubRecent();
+    };
   },
 
   subscribeFixedRules(onData, onError) {
@@ -247,11 +318,18 @@ const firebaseStorage: ShiftStorageService = {
             ]
           : [primaryLeg];
 
-      // Read all unique schedule documents BEFORE any writes
+      // Read fixedRules and all unique schedule documents BEFORE any writes
+      const rulesSnap = await tx.get(doc(firestore, 'config', 'fixedRules'));
+      const liveRules = resolveLiveRules(
+        rulesSnap.exists() ? (rulesSnap.data() as Partial<FixedRulesConfig>) : null
+      );
+
       const uniqueMonths = Array.from(new Set(legs.map((l) => l.monthKey)));
       const existingByMonth = new Map<string, Record<string, ShiftOverride>>();
+      const existsByMonth = new Map<string, boolean>();
       for (const mKey of uniqueMonths) {
         const sSnap = await tx.get(doc(firestore, 'schedules', mKey));
+        existsByMonth.set(mKey, sSnap.exists());
         existingByMonth.set(
           mKey,
           sSnap.exists()
@@ -260,19 +338,40 @@ const firebaseStorage: ShiftStorageService = {
         );
       }
 
+      const legLiveState = legs.map((leg) => {
+        const liveOverrides = existingByMonth.get(leg.monthKey) ?? {};
+        const liveFixedDoctor = getFixedDoctorForDate(parseDateKey(leg.dateKey), liveRules);
+        const livePrevDoctor =
+          liveOverrides[leg.dateKey]?.doctor?.trim() || liveFixedDoctor;
+        return { leg, liveFixedDoctor, livePrevDoctor };
+      });
+
+      // Safeguard: block approving stale swap requests when either date has already changed
+      if (isSwap) {
+        const drifted = legLiveState
+          .filter(({ leg, livePrevDoctor }) => livePrevDoctor !== leg.previousDoctor)
+          .map(({ leg, livePrevDoctor }) => ({
+            dateKey: leg.dateKey,
+            expectedDoctor: leg.previousDoctor,
+            liveDoctor: livePrevDoctor,
+          }));
+        if (drifted.length > 0) {
+          throw new Error(formatStaleSwapError(drifted));
+        }
+      }
+
       const cleanedNote = reqData.note?.trim() || '';
       const patchesByMonth = new Map<string, Record<string, ShiftOverride | FieldValue>>();
 
-      for (let i = 0; i < legs.length; i++) {
-        const leg = legs[i];
+      for (let i = 0; i < legLiveState.length; i++) {
+        const { leg, liveFixedDoctor, livePrevDoctor } = legLiveState[i];
         const partnerLeg = isSwap ? legs[1 - i] : undefined;
-        const liveOverrides = existingByMonth.get(leg.monthKey) ?? {};
-        const livePrevDoctor =
-          liveOverrides[leg.dateKey]?.doctor?.trim() || leg.fixedDoctor;
 
         const monthPatch = patchesByMonth.get(leg.monthKey) ?? {};
-        if (leg.requestedDoctor === leg.fixedDoctor) {
-          monthPatch[leg.dateKey] = deleteField();
+        if (leg.requestedDoctor === liveFixedDoctor) {
+          if (existsByMonth.get(leg.monthKey)) {
+            monthPatch[leg.dateKey] = deleteField();
+          }
         } else {
           monthPatch[leg.dateKey] = {
             doctor: leg.requestedDoctor,
@@ -282,7 +381,9 @@ const firebaseStorage: ShiftStorageService = {
             ...(cleanedNote ? { note: cleanedNote } : {}),
           };
         }
-        patchesByMonth.set(leg.monthKey, monthPatch);
+        if (Object.keys(monthPatch).length > 0) {
+          patchesByMonth.set(leg.monthKey, monthPatch);
+        }
 
         const logRef = doc(collection(firestore, 'changeLogs'));
         const logPayload: Omit<ChangeLogEntry, 'id'> = {
@@ -291,7 +392,7 @@ const firebaseStorage: ShiftStorageService = {
           weekday: leg.weekday,
           previousDoctor: livePrevDoctor,
           newDoctor: leg.requestedDoctor,
-          fixedDoctor: leg.fixedDoctor,
+          fixedDoctor: liveFixedDoctor,
           editorName: reqData.editorName,
           medicalLicense: reqData.medicalLicense,
           approvedBy: reviewerLabel,
@@ -304,6 +405,7 @@ const firebaseStorage: ShiftStorageService = {
       }
 
       for (const [mKey, monthPatch] of patchesByMonth.entries()) {
+        if (Object.keys(monthPatch).length === 0) continue;
         tx.set(
           doc(firestore, 'schedules', mKey),
           {
@@ -429,10 +531,17 @@ const firebaseStorage: ShiftStorageService = {
     ];
 
     await runTransaction(firestore, async (tx) => {
+      const rulesSnap = await tx.get(doc(firestore, 'config', 'fixedRules'));
+      const liveRules = resolveLiveRules(
+        rulesSnap.exists() ? (rulesSnap.data() as Partial<FixedRulesConfig>) : null
+      );
+
       const uniqueMonths = Array.from(new Set(legs.map((l) => l.monthKey)));
       const existingByMonth = new Map<string, Record<string, ShiftOverride>>();
+      const existsByMonth = new Map<string, boolean>();
       for (const mKey of uniqueMonths) {
         const sSnap = await tx.get(doc(firestore, 'schedules', mKey));
+        existsByMonth.set(mKey, sSnap.exists());
         existingByMonth.set(
           mKey,
           sSnap.exists()
@@ -441,18 +550,36 @@ const firebaseStorage: ShiftStorageService = {
         );
       }
 
+      const legLiveState = legs.map((leg) => {
+        const liveOverrides = existingByMonth.get(leg.monthKey) ?? {};
+        const liveFixedDoctor = getFixedDoctorForDate(parseDateKey(leg.dateKey), liveRules);
+        const livePrevDoctor =
+          liveOverrides[leg.dateKey]?.doctor?.trim() || liveFixedDoctor;
+        return { leg, liveFixedDoctor, livePrevDoctor };
+      });
+
+      const drifted = legLiveState
+        .filter(({ leg, livePrevDoctor }) => livePrevDoctor !== leg.previousDoctor)
+        .map(({ leg, livePrevDoctor }) => ({
+          dateKey: leg.dateKey,
+          expectedDoctor: leg.previousDoctor,
+          liveDoctor: livePrevDoctor,
+        }));
+      if (drifted.length > 0) {
+        throw new Error(formatStaleSwapError(drifted));
+      }
+
       const patchesByMonth = new Map<string, Record<string, ShiftOverride | FieldValue>>();
 
-      for (let i = 0; i < legs.length; i++) {
-        const leg = legs[i];
+      for (let i = 0; i < legLiveState.length; i++) {
+        const { leg, liveFixedDoctor, livePrevDoctor } = legLiveState[i];
         const partnerLeg = legs[1 - i];
-        const liveOverrides = existingByMonth.get(leg.monthKey) ?? {};
-        const livePrevDoctor =
-          liveOverrides[leg.dateKey]?.doctor?.trim() || leg.fixedDoctor;
 
         const monthPatch = patchesByMonth.get(leg.monthKey) ?? {};
-        if (leg.requestedDoctor === leg.fixedDoctor) {
-          monthPatch[leg.dateKey] = deleteField();
+        if (leg.requestedDoctor === liveFixedDoctor) {
+          if (existsByMonth.get(leg.monthKey)) {
+            monthPatch[leg.dateKey] = deleteField();
+          }
         } else {
           monthPatch[leg.dateKey] = {
             doctor: leg.requestedDoctor,
@@ -462,7 +589,9 @@ const firebaseStorage: ShiftStorageService = {
             ...(cleanedNote ? { note: cleanedNote } : {}),
           };
         }
-        patchesByMonth.set(leg.monthKey, monthPatch);
+        if (Object.keys(monthPatch).length > 0) {
+          patchesByMonth.set(leg.monthKey, monthPatch);
+        }
 
         const logRef = doc(collection(firestore, 'changeLogs'));
         const logPayload: Omit<ChangeLogEntry, 'id'> = {
@@ -471,7 +600,7 @@ const firebaseStorage: ShiftStorageService = {
           weekday: leg.weekday,
           previousDoctor: livePrevDoctor,
           newDoctor: leg.requestedDoctor,
-          fixedDoctor: leg.fixedDoctor,
+          fixedDoctor: liveFixedDoctor,
           editorName: cleanedEditor,
           medicalLicense: cleanedLicense,
           swapWithDateKey: partnerLeg.dateKey,
@@ -482,6 +611,7 @@ const firebaseStorage: ShiftStorageService = {
       }
 
       for (const [mKey, monthPatch] of patchesByMonth.entries()) {
+        if (Object.keys(monthPatch).length === 0) continue;
         tx.set(
           doc(firestore, 'schedules', mKey),
           {
@@ -654,14 +784,34 @@ const localStorageService: ShiftStorageService = {
 
     const schedules = readLocalSchedules();
     const logs = readLocalLogs();
+    const liveRules = readLocalRules();
 
-    for (let i = 0; i < legs.length; i++) {
-      const leg = legs[i];
+    const legLiveState = legs.map((leg) => {
+      const monthMap = schedules[leg.monthKey] ?? {};
+      const liveFixedDoctor = getFixedDoctorForDate(parseDateKey(leg.dateKey), liveRules);
+      const livePrevDoctor = monthMap[leg.dateKey]?.doctor?.trim() || liveFixedDoctor;
+      return { leg, liveFixedDoctor, livePrevDoctor };
+    });
+
+    if (isSwap) {
+      const drifted = legLiveState
+        .filter(({ leg, livePrevDoctor }) => livePrevDoctor !== leg.previousDoctor)
+        .map(({ leg, livePrevDoctor }) => ({
+          dateKey: leg.dateKey,
+          expectedDoctor: leg.previousDoctor,
+          liveDoctor: livePrevDoctor,
+        }));
+      if (drifted.length > 0) {
+        throw new Error(formatStaleSwapError(drifted));
+      }
+    }
+
+    for (let i = 0; i < legLiveState.length; i++) {
+      const { leg, liveFixedDoctor, livePrevDoctor } = legLiveState[i];
       const partnerLeg = isSwap ? legs[1 - i] : undefined;
       const monthMap = { ...(schedules[leg.monthKey] ?? {}) };
-      const livePrevDoctor = monthMap[leg.dateKey]?.doctor?.trim() || leg.fixedDoctor;
 
-      if (leg.requestedDoctor === leg.fixedDoctor) {
+      if (leg.requestedDoctor === liveFixedDoctor) {
         delete monthMap[leg.dateKey];
       } else {
         monthMap[leg.dateKey] = {
@@ -681,7 +831,7 @@ const localStorageService: ShiftStorageService = {
         weekday: leg.weekday,
         previousDoctor: livePrevDoctor,
         newDoctor: leg.requestedDoctor,
-        fixedDoctor: leg.fixedDoctor,
+        fixedDoctor: liveFixedDoctor,
         editorName: req.editorName,
         medicalLicense: req.medicalLicense,
         approvedBy: reviewerLabel,
@@ -776,14 +926,32 @@ const localStorageService: ShiftStorageService = {
 
     const schedules = readLocalSchedules();
     const logs = readLocalLogs();
+    const liveRules = readLocalRules();
 
-    for (let i = 0; i < legs.length; i++) {
-      const leg = legs[i];
+    const legLiveState = legs.map((leg) => {
+      const monthMap = schedules[leg.monthKey] ?? {};
+      const liveFixedDoctor = getFixedDoctorForDate(parseDateKey(leg.dateKey), liveRules);
+      const livePrevDoctor = monthMap[leg.dateKey]?.doctor?.trim() || liveFixedDoctor;
+      return { leg, liveFixedDoctor, livePrevDoctor };
+    });
+
+    const drifted = legLiveState
+      .filter(({ leg, livePrevDoctor }) => livePrevDoctor !== leg.previousDoctor)
+      .map(({ leg, livePrevDoctor }) => ({
+        dateKey: leg.dateKey,
+        expectedDoctor: leg.previousDoctor,
+        liveDoctor: livePrevDoctor,
+      }));
+    if (drifted.length > 0) {
+      throw new Error(formatStaleSwapError(drifted));
+    }
+
+    for (let i = 0; i < legLiveState.length; i++) {
+      const { leg, liveFixedDoctor, livePrevDoctor } = legLiveState[i];
       const partnerLeg = legs[1 - i];
       const monthMap = { ...(schedules[leg.monthKey] ?? {}) };
-      const livePrevDoctor = monthMap[leg.dateKey]?.doctor?.trim() || leg.fixedDoctor;
 
-      if (leg.requestedDoctor === leg.fixedDoctor) {
+      if (leg.requestedDoctor === liveFixedDoctor) {
         delete monthMap[leg.dateKey];
       } else {
         monthMap[leg.dateKey] = {
@@ -803,7 +971,7 @@ const localStorageService: ShiftStorageService = {
         weekday: leg.weekday,
         previousDoctor: livePrevDoctor,
         newDoctor: leg.requestedDoctor,
-        fixedDoctor: leg.fixedDoctor,
+        fixedDoctor: liveFixedDoctor,
         editorName: cleanedEditor,
         medicalLicense: cleanedLicense,
         swapWithDateKey: partnerLeg.dateKey,
@@ -825,6 +993,8 @@ const localStorageService: ShiftStorageService = {
     notifyLocal();
   },
 };
+
+export { localStorageService };
 
 export const storageService: ShiftStorageService = isFirebaseConfigured
   ? firebaseStorage

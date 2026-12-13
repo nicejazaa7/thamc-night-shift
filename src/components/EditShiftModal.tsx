@@ -36,6 +36,7 @@ import {
   formatThaiMonthYear,
   isBeforeMinMonth,
   isValidMedicalLicense,
+  parseMonthKey,
   shiftMonth,
 } from '../utils/scheduleEngine';
 
@@ -204,25 +205,29 @@ export function EditShiftModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Swap partner picker state
+  // Swap partner picker state (live-synced; never persisted stale across modal sessions)
   const [swapYear, setSwapYear] = useState(currentYear);
   const [swapMonthIndex0, setSwapMonthIndex0] = useState(currentMonthIndex0);
   const [swapDoctorFilter, setSwapDoctorFilter] = useState<string>('ALL');
-  const [selectedSwapRow, setSelectedSwapRow] = useState<ScheduleDayRow | null>(null);
+  const [selectedSwapDateKey, setSelectedSwapDateKey] = useState<string | null>(null);
   const [otherMonthOverrides, setOtherMonthOverrides] = useState<
     Record<string, Record<string, ShiftOverride>>
   >({});
-  const [loadingSwapMonth, setLoadingSwapMonth] = useState(false);
+  const [swapMonthLoadError, setSwapMonthLoadError] = useState<string | null>(null);
+  const [swapRetryNonce, setSwapRetryNonce] = useState(0);
 
   const openedDoctorRef = useRef<string | null>(null);
+  const selectedSwapOpenedDoctorRef = useRef<string | null>(null);
   const rowDateKey = row?.dateKey ?? null;
   const activeMonthKey = formatMonthKey(currentYear, currentMonthIndex0);
   const swapMonthKey = formatMonthKey(swapYear, swapMonthIndex0);
+  const selectedSwapMonthKey = selectedSwapDateKey ? selectedSwapDateKey.slice(0, 7) : null;
 
-  // Reset form only when opening a different date
+  // Reset form and clear cross-month overrides cache whenever modal opens/closes or switches date
   useEffect(() => {
     if (rowDateKey && row) {
       openedDoctorRef.current = row.currentDoctor;
+      selectedSwapOpenedDoctorRef.current = null;
       setMode('replace');
       setNewDoctor('');
       setEditorName(isMaster && masterProfile?.name ? masterProfile.name : '');
@@ -233,60 +238,87 @@ export function EditShiftModal({
       setSwapYear(currentYear);
       setSwapMonthIndex0(currentMonthIndex0);
       setSwapDoctorFilter('ALL');
-      setSelectedSwapRow(null);
+      setSelectedSwapDateKey(null);
+      setOtherMonthOverrides({});
+      setSwapMonthLoadError(null);
       setAcknowledgedConflict(false);
       setError(null);
       setSaving(false);
     } else {
       openedDoctorRef.current = null;
+      selectedSwapOpenedDoctorRef.current = null;
+      setOtherMonthOverrides({});
+      setSelectedSwapDateKey(null);
+      setSwapMonthLoadError(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowDateKey, isMaster]);
 
-  // Fetch overrides on demand when picking a swap partner from another month
-  useEffect(() => {
-    if (!rowDateKey || mode !== 'swap') return;
-    if (swapMonthKey === activeMonthKey) {
-      setLoadingSwapMonth(false);
-      return;
+  const watchedOtherMonthsKey = useMemo(() => {
+    if (!rowDateKey || mode !== 'swap') return '';
+    const set = new Set<string>();
+    if (swapMonthKey !== activeMonthKey) set.add(swapMonthKey);
+    if (selectedSwapMonthKey && selectedSwapMonthKey !== activeMonthKey) {
+      set.add(selectedSwapMonthKey);
     }
-    if (otherMonthOverrides[swapMonthKey]) {
-      setLoadingSwapMonth(false);
+    return Array.from(set).sort().join(',');
+  }, [rowDateKey, mode, swapMonthKey, selectedSwapMonthKey, activeMonthKey]);
+
+  // Live-subscribe to other months needed for cross-month swap selection & preview
+  useEffect(() => {
+    const keys = watchedOtherMonthsKey ? watchedOtherMonthsKey.split(',') : [];
+    if (keys.length === 0) {
+      setSwapMonthLoadError(null);
       return;
     }
 
-    let cancelled = false;
-    setLoadingSwapMonth(true);
-    storageService
-      .getMonthOverrides(swapMonthKey)
-      .then((data) => {
-        if (cancelled) return;
-        setOtherMonthOverrides((prev) => ({ ...prev, [swapMonthKey]: data }));
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          err instanceof Error
-            ? `ไม่สามารถโหลดตารางเดือนที่เลือกได้: ${err.message}`
-            : 'ไม่สามารถโหลดตารางเดือนที่เลือกได้'
-        );
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSwapMonth(false);
-      });
+    let active = true;
+    setSwapMonthLoadError(null);
+
+    const unsubs = keys.map((mKey) =>
+      storageService.subscribeMonthOverrides(
+        mKey,
+        (data) => {
+          if (!active) return;
+          setOtherMonthOverrides((prev) => ({ ...prev, [mKey]: data }));
+          if (mKey === swapMonthKey) {
+            setSwapMonthLoadError(null);
+          }
+        },
+        (err) => {
+          if (!active) return;
+          setSwapMonthLoadError(
+            err instanceof Error
+              ? `ไม่สามารถโหลดตารางเดือนที่เลือกได้: ${err.message}`
+              : 'ไม่สามารถโหลดตารางเดือนที่เลือกได้'
+          );
+        }
+      )
+    );
 
     return () => {
-      cancelled = true;
+      active = false;
+      unsubs.forEach((unsub) => unsub());
     };
-  }, [rowDateKey, mode, swapMonthKey, activeMonthKey, otherMonthOverrides]);
+  }, [watchedOtherMonthsKey, swapMonthKey, swapRetryNonce]);
+
+  const isSwapMonthReady =
+    swapMonthKey === activeMonthKey ||
+    Object.prototype.hasOwnProperty.call(otherMonthOverrides, swapMonthKey);
+
+  const loadingSwapMonth =
+    mode === 'swap' && !isSwapMonthReady && !swapMonthLoadError;
 
   const swapMonthRows = useMemo(() => {
     if (swapMonthKey === activeMonthKey) return currentMonthRows;
+    if (!Object.prototype.hasOwnProperty.call(otherMonthOverrides, swapMonthKey)) {
+      return [];
+    }
     return buildMonthRows(
       swapYear,
       swapMonthIndex0,
       rules,
-      otherMonthOverrides[swapMonthKey] ?? {}
+      otherMonthOverrides[swapMonthKey]
     );
   }, [
     swapMonthKey,
@@ -296,6 +328,34 @@ export function EditShiftModal({
     swapMonthIndex0,
     rules,
     otherMonthOverrides,
+  ]);
+
+  // Always resolve the selected swap partner from live month rows (never a stale snapshot)
+  const selectedSwapRow = useMemo(() => {
+    if (!selectedSwapDateKey || !selectedSwapMonthKey) return null;
+    if (selectedSwapMonthKey === activeMonthKey) {
+      return currentMonthRows.find((r) => r.dateKey === selectedSwapDateKey) ?? null;
+    }
+    if (
+      !Object.prototype.hasOwnProperty.call(otherMonthOverrides, selectedSwapMonthKey)
+    ) {
+      return null;
+    }
+    const { year: y, monthIndex0: m0 } = parseMonthKey(selectedSwapMonthKey);
+    const liveRows = buildMonthRows(
+      y,
+      m0,
+      rules,
+      otherMonthOverrides[selectedSwapMonthKey]
+    );
+    return liveRows.find((r) => r.dateKey === selectedSwapDateKey) ?? null;
+  }, [
+    selectedSwapDateKey,
+    selectedSwapMonthKey,
+    activeMonthKey,
+    currentMonthRows,
+    otherMonthOverrides,
+    rules,
   ]);
 
   const eligibleSwapRows = useMemo(() => {
@@ -373,6 +433,11 @@ export function EditShiftModal({
   const liveDoctorChanged =
     openedDoctorRef.current !== null &&
     openedDoctorRef.current !== row.currentDoctor;
+  const liveSwapPartnerChanged =
+    mode === 'swap' &&
+    selectedSwapRow !== null &&
+    selectedSwapOpenedDoctorRef.current !== null &&
+    selectedSwapOpenedDoctorRef.current !== selectedSwapRow.currentDoctor;
 
   const swapPairResult =
     mode === 'swap' && selectedSwapRow
@@ -667,13 +732,23 @@ export function EditShiftModal({
           )}
 
           {/* Live concurrent update warning */}
-          {liveDoctorChanged && (
+          {(liveDoctorChanged || liveSwapPartnerChanged) && (
             <div className="flex items-start gap-2 rounded-xl bg-amber-100/80 px-3.5 py-2.5 text-xs font-medium text-amber-950 ring-1 ring-amber-300">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-              <span>
-                เวรวันนี้เพิ่งถูกอัปเดตเป็น <strong>{row.currentDoctor}</strong>{' '}
-                ขณะที่คุณเปิดหน้าต่างนี้ กรุณาตรวจสอบก่อนบันทึก
-              </span>
+              <div className="space-y-0.5">
+                {liveDoctorChanged && (
+                  <p>
+                    เวรวันที่ {formatThaiDateShort(row.dateKey)} เพิ่งถูกอัปเดตเป็น{' '}
+                    <strong>{row.currentDoctor}</strong> ขณะที่คุณเปิดหน้าต่างนี้
+                  </p>
+                )}
+                {liveSwapPartnerChanged && selectedSwapRow && (
+                  <p>
+                    เวรวันที่ {formatThaiDateShort(selectedSwapRow.dateKey)} เพิ่งถูกอัปเดตเป็น{' '}
+                    <strong>{selectedSwapRow.currentDoctor}</strong> กรุณาตรวจสอบก่อนบันทึก
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -721,6 +796,7 @@ export function EditShiftModal({
               <input
                 id="new-doctor-input"
                 type="text"
+                maxLength={80}
                 value={newDoctor}
                 onChange={(e) => {
                   setNewDoctor(e.target.value);
@@ -804,10 +880,26 @@ export function EditShiftModal({
               </div>
 
               {/* Partner date list */}
-              {loadingSwapMonth ? (
+              {swapMonthLoadError ? (
+                <div className="space-y-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-5 text-center text-xs text-rose-800">
+                  <p className="font-medium">{swapMonthLoadError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setSwapRetryNonce((n) => n + 1)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    ลองโหลดใหม่
+                  </button>
+                </div>
+              ) : loadingSwapMonth ? (
                 <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 py-8 text-xs text-slate-500">
                   <Loader2 className="h-4 w-4 animate-spin" />
                   กำลังโหลดตารางเดือน {formatThaiMonthYear(swapYear, swapMonthIndex0)}...
+                </div>
+              ) : visibleSwapRows.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-7 text-center text-xs text-slate-500">
+                  ไม่พบเวรของแพทย์ท่านอื่นที่สามารถแลกได้ในเดือนนี้
                 </div>
               ) : (
                 <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">
@@ -820,7 +912,8 @@ export function EditShiftModal({
                         key={candidate.dateKey}
                         type="button"
                         onClick={() => {
-                          setSelectedSwapRow(candidate);
+                          setSelectedSwapDateKey(candidate.dateKey);
+                          selectedSwapOpenedDoctorRef.current = candidate.currentDoctor;
                           if (error) setError(null);
                         }}
                         className={`flex min-h-[46px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
@@ -929,6 +1022,7 @@ export function EditShiftModal({
               <input
                 id="editor-name-input"
                 type="text"
+                maxLength={80}
                 value={editorName}
                 onChange={(e) => {
                   setEditorName(e.target.value);

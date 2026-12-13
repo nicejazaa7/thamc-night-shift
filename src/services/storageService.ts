@@ -12,7 +12,6 @@ import {
   runTransaction,
   setDoc,
   where,
-  writeBatch,
   type FieldValue,
 } from 'firebase/firestore';
 import { DEFAULT_FIXED_RULES } from '../data/defaultRules';
@@ -477,62 +476,80 @@ const firebaseStorage: ShiftStorageService = {
 
   async saveShiftChange(input) {
     if (!db) throw new Error('Firestore is not initialized');
+    const firestore = db;
     const now = new Date().toISOString();
     const cleanedDoctor = input.newDoctor.trim();
     const cleanedEditor = input.editorName.trim();
     const cleanedLicense = input.medicalLicense.trim();
     const cleanedNote = input.note?.trim() || '';
 
-    const batch = writeBatch(db);
-    const scheduleRef = doc(db, 'schedules', input.monthKey);
-
-    if (cleanedDoctor === input.fixedDoctor) {
-      batch.set(
-        scheduleRef,
-        {
-          monthKey: input.monthKey,
-          overrides: {
-            [input.dateKey]: deleteField(),
-          },
-        },
-        { merge: true }
+    await runTransaction(firestore, async (tx) => {
+      const rulesSnap = await tx.get(doc(firestore, 'config', 'fixedRules'));
+      const liveRules = resolveLiveRules(
+        rulesSnap.exists() ? (rulesSnap.data() as Partial<FixedRulesConfig>) : null
       );
-    } else {
-      const override: ShiftOverride = {
-        doctor: cleanedDoctor,
-        updatedBy: cleanedEditor,
+
+      const scheduleRef = doc(firestore, 'schedules', input.monthKey);
+      const scheduleSnap = await tx.get(scheduleRef);
+      const liveOverrides = scheduleSnap.exists()
+        ? ((scheduleSnap.data().overrides as Record<string, ShiftOverride>) ?? {})
+        : {};
+      const liveFixedDoctor = getFixedDoctorForDate(parseDateKey(input.dateKey), liveRules);
+      const livePrevDoctor =
+        liveOverrides[input.dateKey]?.doctor?.trim() || liveFixedDoctor;
+
+      if (livePrevDoctor === cleanedDoctor) {
+        throw new Error(`แพทย์ผู้อยู่เวรวันที่ ${formatThaiDateShort(input.dateKey)} เป็น ${cleanedDoctor} อยู่แล้ว`);
+      }
+
+      if (cleanedDoctor === liveFixedDoctor) {
+        if (scheduleSnap.exists()) {
+          tx.set(
+            scheduleRef,
+            {
+              monthKey: input.monthKey,
+              overrides: {
+                [input.dateKey]: deleteField(),
+              },
+            },
+            { merge: true }
+          );
+        }
+      } else {
+        const override: ShiftOverride = {
+          doctor: cleanedDoctor,
+          updatedBy: cleanedEditor,
+          medicalLicense: cleanedLicense,
+          updatedAt: now,
+          ...(cleanedNote ? { note: cleanedNote } : {}),
+        };
+        tx.set(
+          scheduleRef,
+          {
+            monthKey: input.monthKey,
+            overrides: {
+              [input.dateKey]: override,
+            },
+          },
+          { merge: true }
+        );
+      }
+
+      const logRef = doc(collection(firestore, 'changeLogs'));
+      const logPayload: Omit<ChangeLogEntry, 'id'> = {
+        monthKey: input.monthKey,
+        dateKey: input.dateKey,
+        weekday: input.weekday,
+        previousDoctor: livePrevDoctor,
+        newDoctor: cleanedDoctor,
+        fixedDoctor: liveFixedDoctor,
+        editorName: cleanedEditor,
         medicalLicense: cleanedLicense,
-        updatedAt: now,
+        createdAt: now,
         ...(cleanedNote ? { note: cleanedNote } : {}),
       };
-      batch.set(
-        scheduleRef,
-        {
-          monthKey: input.monthKey,
-          overrides: {
-            [input.dateKey]: override,
-          },
-        },
-        { merge: true }
-      );
-    }
-
-    const logRef = doc(collection(db, 'changeLogs'));
-    const logPayload: Omit<ChangeLogEntry, 'id'> = {
-      monthKey: input.monthKey,
-      dateKey: input.dateKey,
-      weekday: input.weekday,
-      previousDoctor: input.previousDoctor,
-      newDoctor: cleanedDoctor,
-      fixedDoctor: input.fixedDoctor,
-      editorName: cleanedEditor,
-      medicalLicense: cleanedLicense,
-      createdAt: now,
-      ...(cleanedNote ? { note: cleanedNote } : {}),
-    };
-    batch.set(logRef, logPayload);
-
-    await batch.commit();
+      tx.set(logRef, logPayload);
+    });
   },
 
   async saveDirectSwap(input) {
@@ -921,9 +938,17 @@ const localStorageService: ShiftStorageService = {
     const cleanedNote = input.note?.trim() || '';
 
     const schedules = readLocalSchedules();
+    const liveRules = readLocalRules();
     const monthMap = { ...(schedules[input.monthKey] ?? {}) };
+    const liveFixedDoctor = getFixedDoctorForDate(parseDateKey(input.dateKey), liveRules);
+    const livePrevDoctor =
+      monthMap[input.dateKey]?.doctor?.trim() || liveFixedDoctor;
 
-    if (cleanedDoctor === input.fixedDoctor) {
+    if (livePrevDoctor === cleanedDoctor) {
+      throw new Error(`แพทย์ผู้อยู่เวรวันที่ ${formatThaiDateShort(input.dateKey)} เป็น ${cleanedDoctor} อยู่แล้ว`);
+    }
+
+    if (cleanedDoctor === liveFixedDoctor) {
       delete monthMap[input.dateKey];
     } else {
       monthMap[input.dateKey] = {
@@ -944,9 +969,9 @@ const localStorageService: ShiftStorageService = {
       monthKey: input.monthKey,
       dateKey: input.dateKey,
       weekday: input.weekday,
-      previousDoctor: input.previousDoctor,
+      previousDoctor: livePrevDoctor,
       newDoctor: cleanedDoctor,
-      fixedDoctor: input.fixedDoctor,
+      fixedDoctor: liveFixedDoctor,
       editorName: cleanedEditor,
       medicalLicense: cleanedLicense,
       createdAt: now,

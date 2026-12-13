@@ -68,6 +68,7 @@ export function App() {
   const [masterModalOpen, setMasterModalOpen] = useState(false);
 
   const [rules, setRules] = useState<FixedRulesConfig>(DEFAULT_FIXED_RULES);
+  const [rulesLoaded, setRulesLoaded] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, ShiftOverride>>({});
   const [extraMonthOverrides, setExtraMonthOverrides] = useState<
     Record<string, Record<string, ShiftOverride>>
@@ -125,6 +126,7 @@ export function App() {
     const unsub = storageService.subscribeFixedRules(
       (data) => {
         setRules(data);
+        setRulesLoaded(true);
         setSyncError(null);
       },
       (err) => setSyncError(err.message)
@@ -279,8 +281,11 @@ export function App() {
 
   const liveDoctorByDate = useMemo(() => {
     const map: Record<string, string> = {};
-    for (const row of rows) {
-      map[row.dateKey] = row.currentDoctor;
+    if (!rulesLoaded) return map;
+    if (!isMonthLoading) {
+      for (const row of rows) {
+        map[row.dateKey] = row.currentDoctor;
+      }
     }
     for (const [mKey, monthOverrides] of Object.entries(extraMonthOverrides)) {
       if (mKey === monthKey) continue;
@@ -290,7 +295,7 @@ export function App() {
       }
     }
     return map;
-  }, [rows, extraMonthOverrides, monthKey, rules]);
+  }, [rows, extraMonthOverrides, monthKey, rules, rulesLoaded, isMonthLoading]);
 
   const selectMonth = (targetYear: number, targetMonthIndex0: number) => {
     setYear(targetYear);

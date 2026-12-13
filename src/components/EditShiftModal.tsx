@@ -265,6 +265,20 @@ export function EditShiftModal({
   // Live-subscribe to other months needed for cross-month swap selection & preview
   useEffect(() => {
     const keys = watchedOtherMonthsKey ? watchedOtherMonthsKey.split(',') : [];
+    const keySet = new Set(keys);
+    setOtherMonthOverrides((prev) => {
+      let changed = false;
+      const next: Record<string, Record<string, ShiftOverride>> = {};
+      for (const k of Object.keys(prev)) {
+        if (keySet.has(k)) {
+          next[k] = prev[k];
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
     if (keys.length === 0) {
       setSwapMonthLoadError(null);
       return;
@@ -520,21 +534,11 @@ export function EditShiftModal({
     }
   };
 
-  const step1Complete =
-    mode === 'replace'
-      ? Boolean(trimmedDoctor) && !isUnchanged
-      : Boolean(swapPairResult?.ok);
-
+  // Only show inline amber warning for genuine blockers, not untouched fields
   const validationHint = isBlockedByPending
     ? 'วันที่เลือกมีคำขอรออนุมัติอยู่แล้ว — กรุณาแจ้ง Master เพื่ออนุมัติหรือปฏิเสธคำขอเดิมก่อน'
     : mode === 'replace' && trimmedDoctor && isUnchanged
     ? 'ชื่อแพทย์นี้ตรงกับแพทย์ปัจจุบันในตารางแล้ว'
-    : mode === 'swap' && !selectedSwapRow
-    ? 'กรุณาเลือกวันที่ต้องการแลกเวรด้านบน'
-    : step1Complete && !editorName.trim()
-    ? 'กรุณาระบุชื่อผู้ทำรายการด้านล่าง'
-    : step1Complete && !licenseValid
-    ? `กรุณากรอกเลขที่ใบประกอบวิชาชีพให้ครบ 5 หลัก (${medicalLicense.length}/5)`
     : null;
 
   return (

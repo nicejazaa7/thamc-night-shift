@@ -191,4 +191,57 @@ describe('storageService stale-swap safeguards', () => {
       })
     ).rejects.toThrow('ไม่สามารถอนุมัติแลกเวรได้');
   });
+
+  it('uses live previousDoctor and blocks no-op direct single-day edits in saveShiftChange', async () => {
+    // First Master changes Jan 13 from สรวิศ -> พิชญุตม์พงศ์
+    await localStorageService.saveShiftChange({
+      monthKey: '2027-01',
+      dateKey: '2027-01-13',
+      weekday: 'Wed',
+      fixedDoctor: 'สรวิศ',
+      previousDoctor: 'สรวิศ',
+      newDoctor: 'พิชญุตม์พงศ์',
+      editorName: 'Master A',
+      medicalLicense: '99999',
+    });
+
+    // Stale second save to the same doctor is rejected
+    await expect(
+      localStorageService.saveShiftChange({
+        monthKey: '2027-01',
+        dateKey: '2027-01-13',
+        weekday: 'Wed',
+        fixedDoctor: 'สรวิศ',
+        previousDoctor: 'สรวิศ',
+        newDoctor: 'พิชญุตม์พงศ์',
+        editorName: 'Master B',
+        medicalLicense: '88888',
+      })
+    ).rejects.toThrow('อยู่แล้ว');
+
+    // Second save to a different doctor records live previousDoctor (พิชญุตม์พงศ์, not stale สรวิศ)
+    await localStorageService.saveShiftChange({
+      monthKey: '2027-01',
+      dateKey: '2027-01-13',
+      weekday: 'Wed',
+      fixedDoctor: 'สรวิศ',
+      previousDoctor: 'สรวิศ',
+      newDoctor: 'เสฏฐวุฒิ',
+      editorName: 'Master B',
+      medicalLicense: '88888',
+    });
+
+    let latestLogs: { previousDoctor: string; newDoctor: string }[] = [];
+    const unsub = localStorageService.subscribeChangeLogs(
+      '2027-01',
+      (logs) => {
+        latestLogs = logs;
+      },
+      () => {}
+    );
+    unsub();
+
+    expect(latestLogs[0]?.previousDoctor).toBe('พิชญุตม์พงศ์');
+    expect(latestLogs[0]?.newDoctor).toBe('เสฏฐวุฒิ');
+  });
 });
